@@ -1,0 +1,10 @@
+.gradle
+.kotlin
+build
+app/build
+protocol/build
+baselineprofile/build
+build-output
+keystore
+keystore.properties
+.env

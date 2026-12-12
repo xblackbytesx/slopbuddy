@@ -1,0 +1,477 @@
+# SlopBuddy: the contract
+
+This file is the living contract for SlopBuddy. Read it before changing
+anything. A change that goes against a decision starts as a new or amended
+decision here (with the date and the reason), in the same change as the
+code. Code comments cite decisions by number.
+
+## Mission
+
+A native Android app for the agents and models you run yourself. It is
+calm, legible and trustworthy enough for someone who has never seen a
+terminal, and it has depth for people who have. It is not a terminal skin,
+not a meme app, and not a cloud service: SlopBuddy talks only to the
+servers you point it at.
+
+## Module map
+
+| Module | What it is |
+|---|---|
+| `protocol/` | Pure Kotlin JVM. Address policy, HTTP plumbing (`Wire`), SSE reader, Hermes models, events and client; `openai/` holds the OpenAI-compatible client, models and `ThinkTags`. No Android imports, so it is tested on the plain JVM. |
+| `app/` | Compose UI, the run hub, storage and security. |
+| `app/.../agents/` | `AgentHub` (owns live runs), `Turns` (transcript shape and the live-turn reducer). |
+| `app/.../chats/` | `ChatHub` (owns answers being written, titles). |
+| `app/.../notify/` | `NotifyRules` (pure), `NotifyWatcher`, `Notifier`, `WorkService`, `ApprovalReceiver`. |
+| `app/.../data/` | `AgentStore` (agents.json), `ServerStore` (chat-servers.json), `chat/` (Room `ChatDb`, `ChatStore`), `Prefs`, `LocalNetwork`. |
+| `app/.../security/` | `SecretBox` (Keystore AES-GCM). |
+| `app/.../ui/` | Root and navigation, theme, home with the space switch, agents, chats, markdown, settings. |
+| `baselineprofile/` | Baseline Profile generator (startup, space switch, session list). |
+| `docker/`, `Makefile` | The only supported build (decision 5). |
+
+## Decisions
+
+1. **Name, license, tone (2026-12-11).** SlopBuddy, AGPL-3.0-or-later from
+   the first commit. The mascot is Sir SlopALot (decision 17). Wording is
+   plain American English, no jargon in the main path, no em dashes.
+
+2. **Two backends, two spaces (2026-12-11).** Agents (Hermes Agent first,
+   later Odysseus and similar) do work over time: steps, approvals, runs
+   that outlive the screen. Chats (any OpenAI-compatible endpoint, with
+   Converge first-class, native Anthropic later) are conversations. They
+   are different enough to get different screens, not one screen with
+   flags. See decision 11 for how they look.
+
+3. **Latest Android only (2026-12-11).** minSdk = targetSdk = 37
+   (Android 17). We use new platform features where they help (local
+   network permission, predictive back, edge to edge) without compat
+   shims. Raising the floor needs no discussion; lowering it does.
+
+4. **No Google services, no telemetry (2026-12-11).** No Firebase, no Play
+   Services, no analytics, no crash reporting. Works on GrapheneOS
+   without sandboxed Play. Release builds strip `android.util.Log` (R8
+   `-assumenosideeffects`), so a release log never holds a prompt or a
+   key.
+
+5. **Containerized build (2026-12-11).** Docker + Makefile is the only
+   supported build; CI runs the same Gradle tasks. Toolchain pins live in
+   `docker/Dockerfile` and `gradle/libs.versions.toml`; the Gradle wrapper
+   is SHA-pinned. Same stack as Ballista and CDRack: Kotlin 2.5, AGP 9.5,
+   Compose BOM 2026.12, JDK 21, Gradle 9.8.
+
+6. **No DI framework; a pure protocol module (2026-12-11).** `AppGraph`
+   in the Application builds the long-lived objects once. Everything that
+   speaks a wire format lives in `:protocol`, free of Android, so it is
+   tested fast and could serve another client.
+
+7. **Hermes through its native API (2026-12-11).** Sessions live on the
+   server (`/api/sessions`); SlopBuddy keeps no copy of transcripts. Work
+   goes through `/v1/runs` (start with an `Idempotency-Key`, follow
+   `/v1/runs/{id}/events` over SSE, resume with `Last-Event-ID`), because
+   a run there survives the phone dropping the connection. The
+   `/api/sessions/{id}/chat/stream` shortcut is not used: it interrupts
+   the run on disconnect. Profiles map to the `/p/<profile>` prefix. An
+   agent is refused at connect time when `auth.required` is false or a
+   required feature (run_submission, run_events_sse, run_stop,
+   run_approval_response, session_resources) is missing.
+
+8. **Keys never leave the phone in the clear (2026-12-11).** API keys are
+   sealed with AES-256-GCM under a non-exportable Android Keystore key:
+   StrongBox when present, TEE otherwise, `setUnlockedDeviceRequired`,
+   with the agent id as associated data. `agents.json` lives in
+   `noBackupFilesDir`; `allowBackup=false` and the data extraction rules
+   exclude everything, so neither cloud backup nor device transfer copies
+   it. If the Keystore key is gone the agent asks for its key again;
+   nothing falls back to plaintext. `toString` of every type holding a key
+   hides it.
+
+9. **Address policy (2026-12-11).** `https://` always works. Plain
+   `http://` only to local or VPN addresses: RFC 1918, loopback,
+   link-local, 100.64.0.0/10 (Tailscale, NetBird), fc00::/7, and the
+   `.local`, `.lan`, `.home.arpa`, `.internal` suffixes. Checked twice:
+   by `AddressPolicy` on the typed address, and by the `CleartextGuard`
+   network interceptor on the socket address actually connected, so DNS
+   cannot turn a local name into a public one. No credentials, query or
+   fragment in the address. Redirects are never followed (a redirect
+   could carry the key elsewhere). Trust is the system CA store only; no
+   user CAs, no "accept any certificate". The network security config
+   permits cleartext at the platform level because the app enforces the
+   stricter rule itself.
+
+10. **Permissions (2026-12-11).** `INTERNET`, `ACCESS_NETWORK_STATE`
+    (granted at install; the network callback of decision 15 needs it, and
+    without it the app crashes at start) and, on Android 17,
+    `ACCESS_LOCAL_NETWORK`. The latter is asked for only when the agent's
+    host resolves to a local address, at the moment of connecting, with
+    the reason on screen. M3 adds `POST_NOTIFICATIONS` (asked once, the
+    first time you send work), `FOREGROUND_SERVICE` and
+    `FOREGROUND_SERVICE_SPECIAL_USE` (decision 28). No storage, contacts or
+    location.
+
+11. **Two spaces, told apart without words (2026-12-11).** Agents are
+    squircles and warm brass; Chats are circles, pills and cool slate.
+    Portraits, cards, inputs, the switch indicator and the accent all
+    follow the space. The floating switch at the bottom morphs shape and
+    color as it slides, with a segment-tick haptic. The last space is
+    remembered.
+
+12. **Own palette and type, light and dark (2026-12-11).** Warm paper by
+    day, soft ink by night, following the system unless set in Settings.
+    No Material You: the look is the app's own and stays stable.
+    Attention is terracotta, used only when the agent needs you. Figtree
+    (humanist sans) for everything you read, Fraunces (soft serif) for
+    titles and names, both bundled, OFL. Monospace only inside code
+    blocks and commands, never as decoration.
+
+13. **Motion (2026-12-11).** Springs without bounce; nothing loops unless
+    it means something. The only idle animation is the breathing ring
+    around a portrait while its agent works, read in the draw phase so it
+    never recomposes. With animations off in system settings it is a
+    still ring. Shared bounds carry the portrait from card to header.
+
+14. **Transcript shape (2026-12-11).** Your turns are soft blocks on the
+    right. Agent turns are not bubbles: they are prose on the page, led by
+    the agent's portrait and name, with tool work folded into one quiet
+    "Steps" row that reads as a sentence ("Ran 2 commands and searched
+    the web") and opens to each step with its detail and result. Thinking
+    is folded the same way. Saved and live turns use the same parts, so a
+    finished run does not jump when it is saved.
+
+15. **The hub owns runs (2026-12-11).** `AgentHub` holds every live run
+    for the whole process, not the screen. Screens observe it. It
+    reconnects with backoff (1 s to 30 s, cut short when the network comes
+    back), resumes from the last sequence number, retries a start once
+    with the same idempotency key, and writes active run ids to
+    `active-runs.json` so they are picked up again after process death
+    (replayed from the start, reduced to the same state). A run that ends
+    clears itself when its session is reloaded.
+
+16. **Navigation 3 (2026-12-11).** The back stack is plain state: typed
+    keys, predictive back, per-entry ViewModels and saved state through
+    the entry decorators. No string routes.
+
+17. **The mascot is used sparingly (2026-12-11).** Sir SlopALot is the
+    app icon (a helmet with a terracotta plume), the empty state, and the
+    default name suggestion for a new agent. Not on every screen, never
+    in error messages, never a joke at the user's expense.
+
+18. **Markdown is shown, never executed (2026-12-11).** Parsed with
+    commonmark (GFM tables and strikethrough) on a background thread and
+    drawn with our own composables. Raw HTML is shown as text. Images are
+    never loaded (a remote image is a tracking pixel and a data leak);
+    they become a link with their alt text. Every link opens behind a
+    confirm dialog that shows the real host.
+
+19. **Approvals (2026-12-11).** An approval request opens a full sheet the
+    moment it arrives: what the agent wants in its own words, the exact
+    command (as Hermes redacted it), and the choices it offered. "Allow
+    once" is the easy, primary choice; "Allow for this session" is
+    secondary; "Don't allow" is outlined in terracotta; "Always allow
+    this" is a quiet text button behind its own confirm dialog. The agent
+    portrait carries a terracotta ring and dot until you answer, on every
+    screen.
+
+20. **Chat servers are declared (2026-12-11).** You say what a server is,
+    Converge or OpenAI-compatible; SlopBuddy never guesses it from the
+    address or the answers. The API address is entered as the server
+    documents it, `/v1` included, and used as given; on a 404 the add
+    screen only suggests adding `/v1`. The key is optional and sealed as
+    in decision 8, with the server id as associated data. Servers live in
+    `chat-servers.json` in `noBackupFilesDir`. The address policy (9), the
+    no-redirect rule and the local network permission (10) apply as for
+    agents. A server is saved only after its model list loads with the
+    key. Removing a server erases its key and drops its client from
+    memory; its chats stay readable and can move to another model.
+
+21. **Chat history in Room, on the phone (2026-12-11).** Unlike Hermes
+    sessions, OpenAI chats have no server-side history, so SlopBuddy keeps
+    them: `chats.db` (Room) in `noBackupFilesDir`, never backed up (8).
+    Chosen with the owner: protected by Android's file-based encryption,
+    no extra database cipher (no SQLCipher; the phone's encryption and
+    the unlocked-device rule are the boundary). Search is SQL `LIKE` over
+    titles and message text with `\` escaping, so `%` and `_` are
+    literal; no FTS until it is needed. Schemas are exported to
+    `app/schemas/`; a version bump needs a written migration, never a
+    destructive fallback.
+
+22. **The chat hub owns answers (2026-12-11).** `ChatHub` writes every
+    answer for the whole process, like `AgentHub` (15), so leaving a chat
+    never cuts it off. Your message is saved before the request goes out.
+    Stop keeps the answer as far as it got (STOPPED, still sent back as
+    context); a failure is saved (FAILED) with its reason but never sent
+    back. An OpenAI stream can't be resumed: if Android ends the app
+    mid-answer that answer is lost and can be asked for again (27). One
+    answer at a time per chat; the live reply gives way to its saved copy
+    only once that copy is on screen, so nothing jumps.
+
+23. **Chats look like chats (2026-12-11).** Decision 11 applied: round
+    model portraits (initial and color from the model's name), round
+    bubbles for your messages, pill inputs and chips, slate accent.
+    Answers are text on the page led by the model's portrait, as in
+    decision 14. One list of all chats, newest first, whatever server or
+    model; each chat remembers its server and model. The model chip
+    under the title switches the model for the rest of the chat. A new
+    chat starts with the model used last.
+
+24. **Reasoning folds (2026-12-11).** Reasoning comes from
+    `reasoning_content`, `reasoning`, or a leading `<think>` block in the
+    text, and is shown folded as "Thinking" like agent thinking (14). It
+    is saved with the answer but never sent back to the model.
+
+25. **Context meter (2026-12-11).** A thin ring in the chat's top bar:
+    tokens of the last answer (`usage`, asked for with
+    `stream_options.include_usage`) against the model's `context_length`
+    from `/v1/models`. Shown only when both are known; never estimated.
+    From 85% it turns terracotta and a line above the input says older
+    messages may be forgotten. Switching model resets it.
+
+26. **Chats name themselves (2026-12-11).** Until then the title is the
+    first line of your first message. After the first answer, the same
+    model gets one short, non-streaming request for a title (reasoning,
+    quotes and markdown stripped, 60 characters at most). If that fails
+    the first line stays. Your own rename always wins and is never
+    overwritten.
+
+27. **Regenerate and edit, last exchange only (2026-12-11).** "Answer
+    again" drops the last answer and asks again; "Edit" replaces your last
+    message and drops what followed. Older versions are discarded, not
+    branched. Both are one transaction in `ChatStore`.
+
+28. **Away from the app: a service only while work runs (2026-12-11).**
+    Hermes has no push and the phone has no Google services, so chosen
+    with the owner: while an agent run or a chat answer is in progress,
+    `WorkService` (type `specialUse`; SlopBuddy is not on Play, and
+    `dataSync` has a daily time cap) keeps the process and the hubs' live
+    connections alive behind a minimal ongoing notification, and stops
+    itself when nothing is in progress. It owns no work; the hubs do (15,
+    22). No polling, no wake-ups when idle. Android only lets it start
+    while the app is in front, so a run restored after process death in
+    the background is followed without it until the app is opened.
+    `NotifyRules` (pure, tested) tells each event once: an agent needs you
+    (high importance), an agent finished, failed or stopped, a chat answer
+    is done or failed (both low importance). Nothing is posted while a
+    SlopBuddy screen is visible; a question still waiting when you leave
+    is posted then. Every notification is `VISIBILITY_PRIVATE` with a
+    public version that names nothing ("An agent needs you"). A tap opens
+    the session or chat; tap extras only pick a screen and never act.
+    Notifications are asked for once, when you first send work; Settings
+    links to Android's notification settings.
+
+29. **Answering approvals from a notification (2026-12-11).** Chosen with
+    the owner: "Allow once" and "Don't allow" only, each with
+    `setAuthenticationRequired`, so Android asks for unlock first. "For
+    this session" and "Always" stay in the app (19). The notification
+    shows the agent's own description, never the command. Buttons go
+    through a non-exported receiver with an immutable PendingIntent, and
+    only when the request has a `request_id`: `approveRequest` answers
+    only if that exact request is still the one waiting, so a stale
+    notification can never answer a newer question. If sending fails the
+    notification says so and opens the session.
+
+30. **True black (2026-12-11).** Asked for by the owner for OLED screens:
+    an optional switch in Settings that swaps the ink palette for
+    `BlackPalette` whenever the theme is dark, also when it follows the
+    phone, so day stays paper. Everything behind content (background,
+    surfaces, sheets, space tints) is #000; what you touch (cards, inputs,
+    bubbles, the space switch) keeps a near-black warm grey #151412 with a
+    firmer outline, so it still has edges. Text is slightly dimmer than
+    ink (full white smears on OLED), the soft accent fills are darker so
+    they don't glow, and brass and slate stay as bright as in ink. The
+    chat screens now sit inside the Chats space theme, so their accent is
+    slate as decision 11 always said (in M2 they wrongly showed brass).
+
+31. **Conversations stay in view (2026-12-11).** Sessions and chats are
+    lists in reverse layout (newest at index 0), so a growing reply stays
+    anchored at the bottom. A lazy list keeps the item you look at
+    anchored, so a new reply inserted below your message landed just out
+    of sight; `FollowBottom` now always goes to the bottom after you send
+    (as messaging apps do) and follows new items at the bottom only when
+    you were at or near it, never while you read further up. A session
+    screen is never blank: it shows a loading mark, or the error with
+    "Try again", and refreshes on return when its transcript is older than
+    30 s or failed, keeping what is shown if that fails. Idle pooled
+    connections are dropped when the network changes and after a minute
+    away, because one that died while the phone slept made the first
+    request hang for its timeout.
+
+32. **Notifications carry the reply (2026-12-11).** Owner feedback: "Sir
+    SlopALot finished" alone said too little. Like a messaging app, the
+    finished notification now shows the agent's last reply (markdown made
+    plain, expandable, about 1000 characters at most), a failure shows its
+    reason, and a chat answer shows the answer. Approvals still show only
+    the description, never the command (29). Correction to 28: a private
+    notification's full content does show on the lock screen unless the
+    phone's own "sensitive notifications" setting hides it; the public
+    version (which names nothing) is what Android shows when it does.
+    SlopBuddy follows that setting, as other apps do. Hermes cannot push
+    to an API client (its API server's `send()` is a stub,
+    `supports_async_delivery = False`), so only runs SlopBuddy starts or
+    follows can notify; jobs Hermes runs on its own deliver elsewhere.
+
+33. **A model per Hermes session (2026-12-11).** Owner request. A chip
+    under the session title shows the model ("Default · qwen3-30b-a3b",
+    or the one you picked, in brass) and opens a searchable sheet of the
+    agent's models from `GET /api/model/options?include_unconfigured=false`,
+    grouped by provider in Hermes's order, with "Agent default" first.
+    Hermes's `/v1/runs` reads `model` and `provider` from each run's body
+    and ignores a session's saved model, so SlopBuddy keeps the pick per
+    session on the phone (`session-models.json`, ids only, removed with
+    the agent) and sends it with every run. It is also saved on the server
+    with `POST /api/sessions/{id}/model`, best effort, so Hermes's own apps
+    show the same choice; "Agent default" saves the agent's default
+    there. A pick made before the first message goes to the new session.
+    The chip is disabled while a run is in progress; a choice applies from
+    the next message. The agent's own default is never changed from the
+    app (Hermes has no API for its config). Amended the same day after the owner
+    saw Nous Portal's catalog (about 40 models, not logged in) bury their
+    own: the sheet lists the current provider first, then providers the
+    agent's config declares (`is_user_defined`), then catalogs. To remove a
+    provider for good, set `model_catalog.excluded_providers` in Hermes's
+    `config.yaml`; SlopBuddy keeps no hide list of its own.
+
+34. **Scheduled jobs, read and steered, not written (2026-12-11).** Owner
+    request. A "Scheduled" card on the agent page ("2 of 3 active · next
+    in 5 h") opens a list of the agent's jobs from
+    `GET /api/jobs?include_disabled=true`: name (or the prompt's first
+    line), the schedule in words where the cron pattern is common (else as
+    Hermes wrote it), next and last run, a status pill (running,
+    scheduled, paused, failed, done) with the last error, and on tap the
+    prompt and where results go. Actions: Run now, Pause or Resume, and
+    Delete behind a confirm that offers pausing instead. Jobs are made and
+    changed by asking the agent in a session, as Hermes intends, so there
+    is no editor. A job's output can't be shown: Hermes keeps it on the
+    server or delivers it to another platform (32), and the list says so
+    plainly. A server without the cron module (501) or an older Hermes
+    (404) hides the card. The list refreshes on return and every 10 s
+    while a job runs.
+
+35. **A new session stays itself (2026-12-11).** Owner report, twice: a
+    session started with "New session" went to the empty "What should ...
+    do?" page after a run, though nothing was lost (reopening it showed
+    everything). Cause: the screen chose the empty page from the id it was
+    opened with, which stays "none" for a new session, and the live run
+    that hid this is cleared once the run is done and the transcript
+    reloaded. The screen now goes by the view model's session, which the
+    first message sets. `newSessionKeepsItsTranscriptAfterTheRun` (a run
+    that finishes in a session started on that screen) shows the empty
+    page on the old code and the reply on the new.
+    Amended 2026-12-12: a race found while chasing that test failing on
+    GitHub's slower runner. The hub announces a finished run once, and the
+    screen learned its new session's id only after `send` returned, so a
+    fast run could finish unheard: no reload, and the finished run never
+    cleared. `AgentHub.send` now hands the id to the screen (`onSession`)
+    right after creating the session, before the run starts. The CI
+    failure itself was the test: a plain `rule.waitUntil` mostly sleeps on
+    the main thread Robolectric gives the test, so the screen's reload
+    stayed queued. `waitForApp` idles the main thread between checks;
+    proven by a temporary 1.5 s delay on the history call, which failed
+    the old wait exactly as CI did and passed the new one.
+
+## Security model
+
+What we protect: the API keys of your agents, the content of your
+sessions, and the actions your agent can take on your behalf.
+
+| Threat | Answer |
+|---|---|
+| Lost or stolen locked phone | Keys sealed in the Keystore, usable only while unlocked (8). |
+| Backup or device transfer leaking keys | No backup of anything (8). |
+| Someone on the café Wi-Fi | https required off the local network; cleartext re-checked on the socket (9). |
+| A malicious or compromised server redirecting the key | Redirects never followed (9). |
+| A user-installed CA intercepting traffic | System CAs only (9). |
+| Agent output trying to phone home | No remote images, no HTML, links confirmed with their host (18). |
+| The agent doing something you did not want | Approval sheet before risky actions; "always" needs a second confirm (19). |
+| Logs leaking prompts or keys | Logging stripped from release builds; key-holding types hide it in toString (4, 8). |
+| An agent with auth turned off | Refused at connect time (7). |
+| Chat history read off the phone | Only in no-backup storage, protected by the phone's encryption; never backed up (21). |
+| Notifications revealing work on the lock screen | Private visibility: content on the lock screen only if the phone's sensitive-notifications setting allows it; commands never in a notification (29, 32). |
+| Approving from a notification on a stolen phone, or a stale one | Unlock required; once/deny only; only the exact waiting request (29). |
+| A tap deleting a scheduled job by accident | Delete needs a confirm that offers pausing instead (34). |
+| A removed chat server's key lingering | Key erased and client dropped; every request checks the server still exists (20). |
+
+Not yet covered (roadmap): an app lock and FLAG_SECURE option, and
+certificate pinning per agent.
+
+## Hermes API notes (v1.0.0)
+
+- Auth: `Authorization: Bearer <API_SERVER_KEY>`. `GET /health` is public
+  (`platform: "hermes-agent"`); `GET /v1/capabilities` lists `auth` and
+  `features`.
+- Sessions: `GET /api/sessions?limit&offset` (`data`, `has_more`),
+  `POST` (201, `{session}`), `PATCH /api/sessions/{id}` (title, pinned,
+  archived, hidden, unread, end_reason only), `DELETE`,
+  `GET /api/sessions/{id}/messages?order=latest&limit&tool_preview_chars`.
+- Runs: `POST /v1/runs {input, session_id}` with `Idempotency-Key` (202,
+  `{run_id, status, replayed}`); `GET /v1/runs/{id}`;
+  `GET /v1/runs/{id}/events` (SSE, `id:` = seq, keepalive comment every
+  10 s, 1000-event backlog, `Last-Event-ID` resumes, `replay.truncated`
+  when the backlog no longer reaches back);
+  `POST /v1/runs/{id}/approval {choice, request_id}` (409
+  `approval_not_pending`); `POST /v1/runs/{id}/stop` (409
+  `run_not_active`); `POST /v1/runs/{id}/steer {input}`.
+- Models (33): `GET /api/model/options` gives `{providers: [{slug, name,
+  is_current, models[], ...}], model, provider}`; `POST
+  /api/sessions/{id}/model {model, provider}` saves a session's model for
+  Hermes's session chat endpoints only; `/v1/runs` takes `model` and
+  `provider` in its body per run.
+- Jobs (34): `GET /api/jobs?include_disabled=true` (`{jobs: [...]}`: `id`,
+  `name`, `prompt`, `schedule_display`, `enabled`, `state`, `next_run_at`,
+  `last_run_at`, `last_status`, `last_error`, `deliver`, `repeat`,
+  `live_execution`); `POST /api/jobs/{id}/pause|resume|run` (`{job}`);
+  `DELETE /api/jobs/{id}` (`{ok}`); 501 when the cron module is missing.
+- Events used: `message.delta`, `message.interim`, `reasoning.available`,
+  `tool.started`, `tool.completed`, `approval.request`,
+  `approval.responded`, `run.completed`, `run.failed`, `run.cancelled`,
+  `run.interrupted`, `run.*` status, `replay.truncated`. Unknown events
+  are ignored.
+
+## OpenAI-compatible API notes
+
+- `GET {base}/models` (`data[].id`). Converge adds `context_length` and
+  `converge: {kind: model|persona, title, description}`; personas also
+  carry `owned_by: "persona"`.
+- `POST {base}/chat/completions` with `stream: true` and
+  `stream_options.include_usage`; SSE `data:` chunks until `[DONE]`,
+  `choices[].delta.content`, `reasoning_content` or `reasoning`,
+  `finish_reason`, a final chunk with `usage`. An `error` object in a
+  chunk ends the answer as failed.
+- Converge waits up to 600 s for the first byte and 120 s between chunks;
+  the streaming client reads for up to 10 minutes and has no call timeout.
+
+## Build and checks
+
+```sh
+make test          # protocol + app unit tests, Robolectric end-to-end with screenshots
+make screenshots   # pictures of every screen -> build-output/screenshots/
+make release       # signed release APK (make keystore once)
+```
+
+`ScreenshotTest` runs the real app (root, hub, OkHttp, SSE) against
+`FakeHermes`, a MockWebServer with Hermes 1.0 shapes; the approval
+screenshot doubles as the end-to-end test of connect, start a run, stream,
+and get asked. The Chats pictures run against `FakeConverge` (personas,
+reasoning, usage, a title); `ChatHubTest` covers saving, stop, failure,
+regenerate, edit, titles and search against it with an in-memory Room. README pictures are copies of these in `docs/screenshots/`.
+
+## Milestones
+
+- **M1, built 2026-12-11, device-untested.** Connect a Hermes agent (key
+  in the Keystore, address policy, local network permission), list,
+  rename, pin, delete sessions, talk to the agent over `/v1/runs` with
+  steps, thinking, approvals, steer and stop, runs that survive the
+  screen and the process. Light and dark. Connect and approvals confirmed
+  on a Pixel 2026-12-11.
+- **M2: Chats, built 2026-12-11, device-untested.** Chat servers (20),
+  history in Room with search (21), streaming with stop (22), round
+  chats look (23), folded reasoning (24), context meter (25), auto
+  titles (26), regenerate and edit (27), model and persona picker.
+- **M3: Away from the app, built 2026-12-11; notifications and lock-screen
+  approval confirmed on a Pixel the same day.** Work
+  service while something runs, notifications for needs you, finished and
+  chat answers (28), Allow once / Don't allow from the notification after
+  unlock (29).
+- **M3.5: Agent depth, built 2026-12-11, device-untested.** Model per
+  session (33) and scheduled jobs (34).
+- **Later.** Native Anthropic Messages API; an Odysseus adapter
+  (FastAPI `/api`, `ody_` scoped tokens); app lock and FLAG_SECURE
+  option; per-agent certificate pinning; attachments; tablet layout;
+  subagent events; F-Droid.

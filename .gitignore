@@ -1,0 +1,53 @@
+# Build output.
+build/
+build-output/
+.gradle/
+.kotlin/
+captures/
+.cxx/
+.externalNativeBuild/
+app/release/
+app/debug/
+*.apk
+*.aab
+*.apks
+*.ap_
+*.dex
+*.hprof
+*.log
+
+# Machine-specific paths (a stale sdk.dir breaks the Docker build).
+local.properties
+
+# Signing material: never commit any of it.
+keystore/
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.base64
+
+# Secrets and personal settings. Test fixtures with real servers, keys or
+# transcripts stay out of the repo; use the fakes in protocol/src/test.
+.env
+.env.*
+!.env.example
+secrets.properties
+*.secrets
+google-services.json
+hermes-smoke.properties
+smoke/
+
+# IDE and assistant tooling.
+*.iml
+.idea/
+.vscode/
+.fleet/
+.claude/
+.cursor/
+.aider*
+.DS_Store
+Thumbs.db

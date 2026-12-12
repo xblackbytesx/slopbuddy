@@ -1,0 +1,165 @@
+name: Android
+
+# Every push: unit tests and a debug APK as a run artifact. A stable version
+# tag (v1.2.3; pre-releases such as v1.2.3-rc1 are skipped) also builds the
+# signed release APK and attaches it to the GitHub release, where Obtainium
+# picks it up.
+#
+# Repo secrets (Settings > Secrets and variables > Actions), for tags:
+#   RELEASE_KEYSTORE_BASE64    base64 -w0 release.jks (make keystore)
+#   RELEASE_KEYSTORE_PASSWORD  store password
+#   RELEASE_KEY_ALIAS          key alias (slopbuddy)
+#   RELEASE_KEY_PASSWORD       key password
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  # The committed gradle-wrapper.jar must be an official Gradle build. Its own
+  # job, so it runs alongside the build instead of before it.
+  wrapper:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: gradle/actions/wrapper-validation@v4
+
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      # Keep in step with docker/Dockerfile.
+      CMDLINE_TOOLS_VERSION: "16111833"
+      ANDROID_PLATFORM: android-37.2
+      BUILD_TOOLS_VERSION: "37.0.0"
+      GRADLE_VERSION: "9.8.0"
+      # Hosted runners preset ANDROID_SDK_ROOT to their own SDK; AGP fails
+      # when the two disagree, so both point at ours.
+      ANDROID_HOME: /opt/android-sdk
+      ANDROID_SDK_ROOT: /opt/android-sdk
+      RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
+      SIGNING_ENABLED: ${{ secrets.RELEASE_KEYSTORE_BASE64 != '' }}
+    steps:
+      - uses: actions/checkout@v5
+
+      # A release without the key would publish an APK Obtainium cannot
+      # update to; fail instead.
+      - name: Signing secrets are set for releases
+        if: env.RELEASE == 'true' && env.SIGNING_ENABLED != 'true'
+        run: |
+          echo "::error::RELEASE_KEYSTORE_BASE64 is not set; refusing to publish an unsigned release"
+          exit 1
+
+      - name: Version
+        id: version
+        run: |
+          ref="${{ github.ref_name }}"
+          if [[ "$RELEASE" == "true" && "$ref" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            name="${ref#v}"
+            # Monotonic and independent of run numbers: 1.2.3 -> 1002003.
+            code=$(( BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3] ))
+          else
+            name="0.0.0-dev.${{ github.run_number }}"
+            code=1
+          fi
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
+      - name: Cache toolchains
+        uses: actions/cache@v4
+        with:
+          path: |
+            /opt/android-sdk
+            /opt/gradle
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: slopbuddy-android-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts', 'protocol/build.gradle.kts', 'gradle.properties') }}
+          restore-keys: slopbuddy-android-
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Android SDK and Gradle
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /opt/android-sdk /opt/gradle && sudo chown -R "$(id -u)" /opt/android-sdk /opt/gradle
+          if [ ! -d "$ANDROID_HOME/cmdline-tools/latest" ]; then
+            curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-${CMDLINE_TOOLS_VERSION}_latest.zip" -o /tmp/ct.zip
+            mkdir -p "$ANDROID_HOME/cmdline-tools"
+            unzip -q /tmp/ct.zip -d "$ANDROID_HOME/cmdline-tools"
+            mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          fi
+          # `yes` is killed by SIGPIPE when sdkmanager stops reading (exit
+          # 141), which pipefail would count as a failure.
+          set +o pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platform-tools" "platforms;${ANDROID_PLATFORM}" "build-tools;${BUILD_TOOLS_VERSION}" > /dev/null
+          set -o pipefail
+          if [ ! -d "/opt/gradle/gradle-${GRADLE_VERSION}" ]; then
+            curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o /tmp/gradle.zip
+            unzip -q /tmp/gradle.zip -d /opt/gradle
+          fi
+          echo "/opt/gradle/gradle-${GRADLE_VERSION}/bin" >> "$GITHUB_PATH"
+
+      - name: Unit tests
+        run: gradle --no-daemon :protocol:test :app:testDebugUnitTest
+
+      - name: Debug APK
+        if: env.RELEASE != 'true'
+        run: |
+          gradle --no-daemon :app:assembleDebug \
+            -PappVersionName="${{ steps.version.outputs.name }}" -PappVersionCode="${{ steps.version.outputs.code }}"
+          mkdir -p dist && cp app/build/outputs/apk/debug/app-debug.apk "dist/slopbuddy-debug-${{ steps.version.outputs.name }}.apk"
+
+      - name: Materialize release keystore
+        if: env.RELEASE == 'true'
+        env:
+          KS_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+        run: echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+
+      - name: Release APK
+        if: env.RELEASE == 'true'
+        env:
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          export RELEASE_STORE_FILE="$RUNNER_TEMP/release.jks"
+          gradle --no-daemon :app:assembleRelease \
+            -PappVersionName="${{ steps.version.outputs.name }}" -PappVersionCode="${{ steps.version.outputs.code }}"
+          mkdir -p dist
+          apk="dist/slopbuddy-${{ github.ref_name }}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$apk"
+          # R8's mapping turns obfuscated crash traces back into names.
+          cp app/build/outputs/mapping/release/mapping.txt "dist/slopbuddy-${{ github.ref_name }}-mapping.txt"
+          # The certificate digest is what Obtainium (and Android) pin
+          # updates to; printed so it can be checked against the key.
+          "$ANDROID_HOME/build-tools/${BUILD_TOOLS_VERSION}/apksigner" verify --print-certs "$apk" | grep -i "SHA-256"
+
+      - name: Remove keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: slopbuddy-apk
+          path: dist/*
+
+      - name: Attach the APK to the GitHub release
+        if: env.RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="${{ github.ref_name }}"
+          gh release view "$tag" > /dev/null 2>&1 \
+            || gh release create "$tag" --verify-tag --title "$tag" --generate-notes
+          gh release upload "$tag" dist/*.apk dist/*-mapping.txt --clobber

@@ -1,0 +1,39 @@
+name: slopbuddy-android
+
+x-gradle: &gradle
+  image: slopbuddy-android-build
+  build:
+    context: ..
+    dockerfile: docker/Dockerfile
+  volumes:
+    - ..:/src/slopbuddy
+    - gradle-cache:/opt/gradle-home
+
+services:
+  build:
+    <<: *gradle
+    command: ["bash", "docker/run-gradle.sh", ":app:assembleDebug"]
+  build-release:
+    <<: *gradle
+    command: ["bash", "docker/run-gradle.sh", ":app:assembleRelease"]
+  test:
+    <<: *gradle
+    command: ["bash", "docker/run-gradle.sh", ":protocol:test", ":app:testDebugUnitTest"]
+  screenshots:
+    <<: *gradle
+    command: ["bash", "docker/run-gradle.sh", ":app:testDebugUnitTest", "--tests", "*ScreenshotTest*", "--rerun-tasks", "-PslopbuddyScreenshots=/src/slopbuddy/build-output/screenshots"]
+  lint:
+    <<: *gradle
+    command: ["bash", "docker/run-gradle.sh", ":app:lintDebug"]
+  keystore:
+    <<: *gradle
+    command: ["bash", "docker/make-keystore.sh"]
+  baseline-profile:
+    <<: *gradle
+    network_mode: host
+    environment:
+      - ADB_DEVICE
+    command: ["bash", "-c", "adb connect \"$$ADB_DEVICE\" && bash docker/run-gradle.sh :app:generateBaselineProfile"]
+
+volumes:
+  gradle-cache:

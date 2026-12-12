@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cleartext is permitted at the platform level only so that plain http to a
+  LAN or VPN agent can work at all. The app enforces the real rule itself
+  (decision 9): AddressPolicy refuses http to public names when an address is
+  typed, and CleartextGuard refuses any http request whose connected socket
+  is not a local or VPN address, before the key is written.
+
+  Only the system trust store: certificates a user (or an MDM, or malware)
+  installed are not trusted for agent traffic.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
