@@ -110,7 +110,7 @@ internal const val CONTEXT_WARN = 0.85f
  * ring in the top bar.
  */
 @Composable
-fun ChatScreen(graph: AppGraph, chatId: String?) {
+fun ChatScreen(graph: AppGraph, chatId: String?, draftId: String? = null) {
     val vm: ChatViewModel = viewModel(key = "chat/${chatId ?: "new"}") { ChatViewModel(graph, chatId) }
     val chat by vm.chat.collectAsStateWithLifecycle()
     val messages by vm.messages.collectAsStateWithLifecycle()
@@ -123,6 +123,14 @@ fun ChatScreen(graph: AppGraph, chatId: String?) {
     var sent by rememberSaveable { mutableIntStateOf(0) }
     var editing by rememberSaveable { mutableStateOf(false) }
     val field = rememberTextFieldState()
+    // A share's text arrives once (decision 36), into the box, to edit before sending.
+    var draftUsed by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(draftId) {
+        if (draftId != null && !draftUsed) {
+            draftUsed = true
+            graph.drafts.take(draftId)?.text?.takeIf { it.isNotBlank() }?.let(field::setTextAndPlaceCursorAtEnd)
+        }
+    }
 
     val current: ModelChoice? = chat?.let { ModelChoice(it.serverId, it.model, it.modelTitle, it.contextLength) } ?: pending
     val modelName = current?.let { displayName(it.model, it.title) }

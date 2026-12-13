@@ -4,6 +4,10 @@ import com.xblackbytesx.slopbuddy.protocol.Wire
 import com.xblackbytesx.slopbuddy.protocol.WireError
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import okhttp3.OkHttpClient
@@ -11,6 +15,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -149,6 +154,46 @@ class HermesClientTest {
         client().startRun("s1", "Hi", "idem-2")
         val plain = server.takeRequest().body!!.utf8()
         assertFalse(plain, "model" in plain)
+    }
+
+    @Test fun `photos go as one user message of text and image parts`() = runBlocking {
+        server.enqueue(json("""{"run_id":"run_1","status":"started"}""", 202))
+        val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 1, 2)
+        client().startRun("s1", "What plant is this?", "idem-1", images = listOf(RunImage("image/jpeg", jpeg)))
+        val body = Json.parseToJsonElement(server.takeRequest().body!!.utf8()).jsonObject
+        val message = body["input"]!!.jsonArray.single().jsonObject
+        assertEquals("user", message["role"]!!.jsonPrimitive.content)
+        val parts = message["content"]!!.jsonArray.map { it.jsonObject }
+        assertEquals("text", parts[0]["type"]!!.jsonPrimitive.content)
+        assertEquals("What plant is this?", parts[0]["text"]!!.jsonPrimitive.content)
+        assertEquals("image_url", parts[1]["type"]!!.jsonPrimitive.content)
+        val url = parts[1]["image_url"]!!.jsonObject["url"]!!.jsonPrimitive.content
+        assertEquals("data:image/jpeg;base64," + java.util.Base64.getEncoder().encodeToString(jpeg), url)
+        assertEquals("s1", body["session_id"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun `a photo alone sends no empty text part`() = runBlocking {
+        server.enqueue(json("""{"run_id":"run_1","status":"started"}""", 202))
+        client().startRun("s1", "  ", "idem-1", images = listOf(RunImage("image/png", byteArrayOf(1))))
+        val parts = Json.parseToJsonElement(server.takeRequest().body!!.utf8()).jsonObject["input"]!!
+            .jsonArray.single().jsonObject["content"]!!.jsonArray
+        assertEquals(listOf("image_url"), parts.map { it.jsonObject["type"]!!.jsonPrimitive.content })
+    }
+
+    @Test fun `only Hermes's image types and at most ten per message`() {
+        assertThrows(IllegalArgumentException::class.java) { RunImage("image/heic", byteArrayOf(1)) }
+        val eleven = List(11) { RunImage("image/png", byteArrayOf(1)) }
+        assertThrows(IllegalArgumentException::class.java) { runBlocking { client().startRun("s1", "x", images = eleven) } }
+    }
+
+    @Test fun `saved photos are counted and their notes taken out of the text`() {
+        val m = Json.decodeFromString(HermesMessage.serializer(), """{"role":"user","content":"Which plant?\n\n[Image attached at: /opt/data/cache/images/api_ab.jpg]\n[Image attached at: /opt/data/cache/images/api_cd.png]"}""")
+        assertEquals(2, m.photoCount)
+        assertEquals("Which plant?", m.photoText)
+        val parts = Json.decodeFromString(HermesMessage.serializer(), """{"role":"user","content":[{"type":"text","text":"Look\n\n[Image attached at: /x.jpg]"},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,AA=="}}]}""")
+        assertEquals(1, parts.photoCount)
+        assertEquals("Look", parts.photoText)
+        assertEquals(0, Json.decodeFromString(HermesMessage.serializer(), """{"role":"user","content":"An [Image attached at: inline] mention"}""").photoCount)
     }
 
     @Test fun `the session model is saved on the server`() = runBlocking {

@@ -53,26 +53,53 @@ import com.xblackbytesx.slopbuddy.agents.TurnPart
 import com.xblackbytesx.slopbuddy.data.Agent
 import com.xblackbytesx.slopbuddy.ui.common.Portrait
 import com.xblackbytesx.slopbuddy.agents.Activity
+import com.xblackbytesx.slopbuddy.ui.common.PhotoChip
+import com.xblackbytesx.slopbuddy.ui.common.PhotoThumb
 import com.xblackbytesx.slopbuddy.ui.markdown.Markdown
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import com.xblackbytesx.slopbuddy.ui.theme.CodeStyle
 import com.xblackbytesx.slopbuddy.ui.theme.Slop
 import com.xblackbytesx.slopbuddy.ui.theme.SlopShapes
 import com.xblackbytesx.slopbuddy.ui.theme.rememberReducedMotion
 
-/** Your words: a soft card on the right. */
+/**
+ * Your words: a soft card on the right. Photos you sent sit above it
+ * (decision 37): thumbnails while the turn is live, from the phone's own
+ * copies; a chip once only the agent's server has them.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun YourTurn(text: String, modifier: Modifier = Modifier, pending: Boolean = false) {
-    Box(modifier.fillMaxWidth().padding(start = 48.dp), contentAlignment = Alignment.CenterEnd) {
-        Text(
-            text,
-            style = MaterialTheme.typography.bodyLarge,
-            color = Slop.palette.ink,
-            modifier = Modifier
-                .clip(SlopShapes.yourTurn)
-                .background(Slop.space.accentSoft)
-                .padding(horizontal = 16.dp, vertical = 11.dp)
-                .alpha(if (pending) 0.6f else 1f),
-        )
+fun YourTurn(
+    text: String,
+    modifier: Modifier = Modifier,
+    pending: Boolean = false,
+    photos: List<String> = emptyList(),
+    photoCount: Int = 0,
+) {
+    Column(
+        modifier.fillMaxWidth().padding(start = 48.dp).alpha(if (pending) 0.6f else 1f),
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (photos.isNotEmpty()) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                photos.forEach { PhotoThumb(it, if (photos.size == 1) 168.dp else 96.dp) }
+            }
+        } else if (photoCount > 0) {
+            PhotoChip(photoCount)
+        }
+        if (text.isNotBlank()) {
+            Text(
+                text,
+                style = MaterialTheme.typography.bodyLarge,
+                color = Slop.palette.ink,
+                modifier = Modifier
+                    .clip(SlopShapes.yourTurn)
+                    .background(Slop.space.accentSoft)
+                    .padding(horizontal = 16.dp, vertical = 11.dp),
+            )
+        }
     }
 }
 

@@ -105,7 +105,8 @@ servers you point it at.
     the reason on screen. M3 adds `POST_NOTIFICATIONS` (asked once, the
     first time you send work), `FOREGROUND_SERVICE` and
     `FOREGROUND_SERVICE_SPECIAL_USE` (decision 28). No storage, contacts or
-    location.
+    location: photos come through the photo picker or a share, which grant
+    the chosen items only (37).
 
 11. **Two spaces, told apart without words (2026-12-11).** Agents are
     squircles and warm brass; Chats are circles, pills and cool slate.
@@ -366,6 +367,42 @@ servers you point it at.
     proven by a temporary 1.5 s delay on the history call, which failed
     the old wait exactly as CI did and passed the new one.
 
+36. **Share to SlopBuddy (2026-12-13).** Owner request. SlopBuddy takes
+    `SEND` of `text/plain` and `SEND`/`SEND_MULTIPLE` of `image/*`. A
+    share becomes a draft (`cache/share/drafts/<id>.json`, photos
+    prepared next to it, decision 37) and opens "Send to…" in the sharing
+    app's task, starting this window there so a SlopBuddy open elsewhere
+    keeps its place (`MainActivity` start keys, a window-local flow for
+    `onNewIntent`; notification taps still go app-wide). The screen shows
+    what was shared, then per agent "New session" and its 5 latest visible
+    sessions (a server that fails says so; a new session still works),
+    then "New chat" and the 5 latest chats. Chats are offered only for a
+    share without photos: chat history keeps no images. Picking replaces
+    "Send to…" with the agent page and the session (or the chat), and the
+    draft fills that message box once (`DraftStore.take`). Nothing is ever
+    sent by itself: a share comes from another app and you read it before
+    it goes. A browser's title and address are both kept (title, newline,
+    address) unless the text already holds the title. Drafts and photos
+    older than two days are pruned at start.
+
+37. **Photos to the agent (2026-12-13).** Owner request, with 36. An
+    attach button in the session's message box opens Android's photo
+    picker (no permission; only the chosen photos reach the app), up to
+    Hermes's 10 per message. Each photo is decoded with `ImageDecoder`
+    (orientation applied), shrunk to 2048 px on the long edge, and saved
+    again as JPEG at quality 85 (lower until it fits 1.8 MB), or as PNG
+    when it came as a PNG that fits. Saving again drops every metadata
+    block, GPS and camera included; this is the point, not a side effect.
+    The run's `input` becomes one user message of a text part (left out
+    when blank) and `image_url` parts with data URLs. Photos go with a new
+    message only; while a run works the button is off and steer stays
+    words. A send that fails puts the photos back in the box. While the
+    turn is live it shows the phone's copies; afterwards Hermes keeps the
+    photo and its history only has `[Image attached at: <path>]` notes,
+    so a saved turn shows a "Photo" chip (its server path never), and a
+    photo sent without words matches its saved copy, to which Hermes adds
+    "What do you see in this image?". Chats stay text only for now.
+
 ## Security model
 
 What we protect: the API keys of your agents, the content of your
@@ -386,6 +423,8 @@ sessions, and the actions your agent can take on your behalf.
 | Notifications revealing work on the lock screen | Private visibility: content on the lock screen only if the phone's sensitive-notifications setting allows it; commands never in a notification (29, 32). |
 | Approving from a notification on a stolen phone, or a stale one | Unlock required; once/deny only; only the exact waiting request (29). |
 | A tap deleting a scheduled job by accident | Delete needs a confirm that offers pausing instead (34). |
+| Shared content sent without you seeing it | A share only fills a message box; you press Send (36). |
+| Photo location or camera details leaking to the server | Every photo is saved again from pixels, which drops all metadata; picked through the photo picker, so the app sees no other photos (37). |
 | A removed chat server's key lingering | Key erased and client dropped; every request checks the server still exists (20). |
 
 Not yet covered (roadmap): an app lock and FLAG_SECURE option, and
@@ -408,6 +447,12 @@ certificate pinning per agent.
   `POST /v1/runs/{id}/approval {choice, request_id}` (409
   `approval_not_pending`); `POST /v1/runs/{id}/stop` (409
   `run_not_active`); `POST /v1/runs/{id}/steer {input}`.
+- Photos (37): `input` may be `[{"role":"user","content":[{"type":"text",
+  "text":...},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,..."}}]}]`.
+  At most 10 images, png/jpeg/gif/webp (sniffed from the bytes), size
+  capped by `gateway.max_inbound_media_bytes`. With no text Hermes adds
+  "What do you see in this image?". It saves the image under its cache
+  and the history row's text gains `[Image attached at: <path>]` lines.
 - Models (33): `GET /api/model/options` gives `{providers: [{slug, name,
   is_current, models[], ...}], model, provider}`; `POST
   /api/sessions/{id}/model {model, provider}` saves a session's model for
@@ -471,7 +516,11 @@ regenerate, edit, titles and search against it with an in-memory Room. README pi
   unlock (29).
 - **M3.5: Agent depth, built 2026-12-11, device-untested.** Model per
   session (33) and scheduled jobs (34).
+- **M3.6: Share and photos, built 2026-12-13, device-untested.** Share
+  to SlopBuddy (36) and photos to the agent (37).
 - **Later.** Native Anthropic Messages API; an Odysseus adapter
   (FastAPI `/api`, `ody_` scoped tokens); app lock and FLAG_SECURE
-  option; per-agent certificate pinning; attachments; tablet layout;
+  option; per-agent certificate pinning; files from the agent (parked
+2026-12-13: Hermes's API serves none, a read-only file server per
+deployment was weighed); photos in chats; tablet layout;
   subagent events; F-Droid.

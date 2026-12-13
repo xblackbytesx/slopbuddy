@@ -4,6 +4,7 @@ import com.xblackbytesx.slopbuddy.protocol.SseReader
 import com.xblackbytesx.slopbuddy.protocol.Wire
 import com.xblackbytesx.slopbuddy.protocol.WireError
 import java.io.IOException
+import java.util.Base64
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -13,7 +14,11 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -93,9 +98,28 @@ class HermesClient(
         input: String,
         idempotencyKey: String = UUID.randomUUID().toString(),
         model: RunModel? = null,
+        images: List<RunImage> = emptyList(),
     ): RunAccepted {
+        require(images.size <= RunImage.MAX_PER_MESSAGE) { "at most ${RunImage.MAX_PER_MESSAGE} photos" }
         val body = buildJsonObject {
-            put("input", input)
+            // Text alone stays a plain string. With photos, one user message of
+            // parts: Hermes stores each image and lets the agent see it (decision 37).
+            if (images.isEmpty()) put("input", input) else put("input", buildJsonArray {
+                addJsonObject {
+                    put("role", "user")
+                    putJsonArray("content") {
+                        if (input.isNotBlank()) addJsonObject { put("type", "text"); put("text", input) }
+                        images.forEach { image ->
+                            addJsonObject {
+                                put("type", "image_url")
+                                putJsonObject("image_url") {
+                                    put("url", "data:${image.mime};base64," + Base64.getEncoder().encodeToString(image.bytes))
+                                }
+                            }
+                        }
+                    }
+                }
+            })
             put("session_id", sessionId)
             if (model != null) {
                 put("model", model.model)

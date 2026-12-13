@@ -12,7 +12,12 @@ import com.xblackbytesx.slopbuddy.agents.describe
 import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalChoice
 import com.xblackbytesx.slopbuddy.protocol.hermes.ModelOptions
 import com.xblackbytesx.slopbuddy.protocol.hermes.RunModel
+import android.net.Uri
+import com.xblackbytesx.slopbuddy.protocol.hermes.RunImage
+import com.xblackbytesx.slopbuddy.share.Photo
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +35,7 @@ data class SessionUi(
     val error: String? = null,
     /** What you sent while the run is being set up, shown at once. */
     val sending: String? = null,
+    val sendingPhotos: List<String> = emptyList(),
     /** The model you picked for this session; null: the agent's default (decision 33). */
     val model: RunModel? = null,
 )
@@ -39,8 +45,23 @@ data class ModelsUi(val options: ModelOptions? = null, val loading: Boolean = fa
     val default: RunModel? get() = options?.model?.let { RunModel(it, options.provider) }
 }
 
-class SessionViewModel(private val graph: AppGraph, val agentId: String, initialSessionId: String?) : ViewModel() {
+class SessionViewModel(
+    private val graph: AppGraph,
+    val agentId: String,
+    initialSessionId: String?,
+    draftId: String? = null,
+) : ViewModel() {
     private val sessionId = MutableStateFlow(initialSessionId)
+
+    /** Photos waiting in the message box (decision 37), and how many are still being prepared. */
+    private val _photos = MutableStateFlow<List<Photo>>(emptyList())
+    val photos: StateFlow<List<Photo>> = _photos.asStateFlow()
+    private val _preparing = MutableStateFlow(0)
+    val preparing: StateFlow<Int> = _preparing.asStateFlow()
+
+    /** A share's text for the message box, once (decision 36); the screen clears it after use. */
+    private val _draftText = MutableStateFlow<String?>(null)
+    val draftText: StateFlow<String?> = _draftText.asStateFlow()
     private val _ui = MutableStateFlow(SessionUi(loading = initialSessionId != null))
     val ui: StateFlow<SessionUi> = _ui.asStateFlow()
 
@@ -60,6 +81,10 @@ class SessionViewModel(private val graph: AppGraph, val agentId: String, initial
     val models: StateFlow<ModelsUi> = _models.asStateFlow()
 
     init {
+        draftId?.let(graph.drafts::take)?.let { draft ->
+            _photos.value = draft.photos
+            _draftText.value = draft.text.ifBlank { null }
+        }
         if (initialSessionId != null) {
             reload()
             viewModelScope.launch {
@@ -109,25 +134,59 @@ class SessionViewModel(private val graph: AppGraph, val agentId: String, initial
     }
 
     /** Sends a new message, or adds to the run that is still working. */
+    fun draftShown() { _draftText.value = null }
+
+    /** Adds picked photos, up to Hermes's ten per message; each is shrunk and stripped first. */
+    fun addPhotos(uris: List<Uri>) {
+        val room = RunImage.MAX_PER_MESSAGE - _photos.value.size - _preparing.value
+        val take = uris.take(room.coerceAtLeast(0))
+        if (uris.size > take.size) _ui.update { it.copy(error = "Up to ${RunImage.MAX_PER_MESSAGE} photos per message.") }
+        if (take.isEmpty()) return
+        _preparing.update { it + take.size }
+        viewModelScope.launch {
+            val prep = graph.photoPrep()
+            var failed = 0
+            for (uri in take) {
+                val photo = withContext(Dispatchers.IO) { prep.prepare(uri) }
+                if (photo != null) _photos.update { it + photo } else failed++
+                _preparing.update { it - 1 }
+            }
+            if (failed > 0) _ui.update { it.copy(error = if (failed == 1) "That photo couldn't be read." else "$failed photos couldn't be read.") }
+        }
+    }
+
+    fun removePhoto(photo: Photo) {
+        _photos.update { it - photo }
+        viewModelScope.launch(Dispatchers.IO) { photo.file.delete() }
+    }
+
+    /**
+     * Sends what is in the message box. While the agent works, text is added
+     * to the running task (steer); photos wait for the next message.
+     */
     fun send(text: String) {
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
         val running = live.value?.takeIf { it.isActive && it.runId != null }
+        val photos = if (running != null) emptyList() else _photos.value
+        if (trimmed.isEmpty() && photos.isEmpty()) return
+        if (photos.isNotEmpty()) _photos.value = emptyList()
         viewModelScope.launch {
             try {
                 if (running != null) {
                     graph.hub.steer(agentId, sessionId.value ?: return@launch, trimmed)
                 } else {
-                    _ui.update { it.copy(sending = trimmed, error = null) }
+                    _ui.update { it.copy(sending = trimmed, sendingPhotos = photos.map { p -> p.path }, error = null) }
                     // The id is set before the run starts: a fast run's finish must find it (decision 35).
-                    graph.hub.send(agentId, sessionId.value, trimmed, newSessionModel = _ui.value.model) { id ->
+                    graph.hub.send(agentId, sessionId.value, trimmed, newSessionModel = _ui.value.model, photos = photos) { id ->
                         sessionId.value = id
                     }
                 }
             } catch (e: Exception) {
+                // Not sent: the photos go back into the box to try again.
+                if (photos.isNotEmpty()) _photos.update { photos + it }
                 _ui.update { it.copy(error = describe(e)) }
             } finally {
-                _ui.update { it.copy(sending = null) }
+                _ui.update { it.copy(sending = null, sendingPhotos = emptyList()) }
             }
         }
     }

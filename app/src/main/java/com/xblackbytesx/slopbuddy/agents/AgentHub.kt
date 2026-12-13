@@ -12,6 +12,8 @@ import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalChoice
 import com.xblackbytesx.slopbuddy.protocol.hermes.HermesClient
 import com.xblackbytesx.slopbuddy.protocol.hermes.HermesEndpoint
 import com.xblackbytesx.slopbuddy.protocol.hermes.RunEvent
+import com.xblackbytesx.slopbuddy.protocol.hermes.RunImage
+import com.xblackbytesx.slopbuddy.share.Photo
 import java.io.File
 import java.util.Base64
 import java.util.UUID
@@ -150,6 +152,7 @@ class AgentHub(
      */
     suspend fun send(
         agentId: String, sessionId: String?, text: String, newSessionModel: RunModel? = null,
+        photos: List<Photo> = emptyList(),
         onSession: (String) -> Unit = {},
     ): String {
         val client = client(agentId)
@@ -158,23 +161,24 @@ class AgentHub(
         }
         onSession(sid)
         val model = sessionModels.get(agentId, sid)
-        val state = MutableStateFlow(LiveTurn(runId = null, sessionId = sid, yourText = text))
+        val state = MutableStateFlow(LiveTurn(runId = null, sessionId = sid, yourText = text, yourPhotos = photos.map { it.path }))
         runs.update { it + (key(agentId, sid) to state) }
         val idempotency = UUID.randomUUID().toString()
         val accepted = try {
+            val images = if (photos.isEmpty()) emptyList() else withContext(Dispatchers.IO) { photos.map { RunImage(it.mime, it.file.readBytes()) } }
             // One retry with the same key: a lost answer returns the same run, never a second one.
             try {
-                client.startRun(sid, text, idempotency, model)
+                client.startRun(sid, text, idempotency, model, images)
             } catch (e: WireError.Unreachable) {
                 delay(800)
-                client.startRun(sid, text, idempotency, model)
+                client.startRun(sid, text, idempotency, model, images)
             }
         } catch (e: Exception) {
             state.update { it.copy(phase = Phase.FAILED, error = describe(e)) }
             throw e
         }
         state.update { it.copy(runId = accepted.runId) }
-        remember(ActiveRun(agentId, sid, accepted.runId, text))
+        remember(ActiveRun(agentId, sid, accepted.runId, text, photos.map { it.path }))
         follow(agentId, sid, accepted.runId, state)
         return sid
     }
@@ -231,7 +235,7 @@ class AgentHub(
             store.load()
             for (run in readActive()) {
                 if (store.find(run.agentId) == null) { forgetActive(run.runId); continue }
-                val state = MutableStateFlow(LiveTurn(run.runId, run.sessionId, run.yourText, phase = Phase.RECONNECTING))
+                val state = MutableStateFlow(LiveTurn(run.runId, run.sessionId, run.yourText, yourPhotos = run.photos.filter { File(it).isFile }, phase = Phase.RECONNECTING))
                 runs.update { it + (key(run.agentId, run.sessionId) to state) }
                 follow(run.agentId, run.sessionId, run.runId, state)
             }
@@ -291,7 +295,7 @@ class AgentHub(
     // -- the active-run file ---------------------------------------------------------------
 
     @Serializable
-    private data class ActiveRun(val agentId: String, val sessionId: String, val runId: String, val yourText: String)
+    private data class ActiveRun(val agentId: String, val sessionId: String, val runId: String, val yourText: String, val photos: List<String> = emptyList())
 
     private suspend fun readActive(): List<ActiveRun> = activeMutex.withLock {
         withContext(Dispatchers.IO) {

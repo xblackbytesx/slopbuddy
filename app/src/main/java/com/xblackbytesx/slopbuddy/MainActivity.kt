@@ -8,6 +8,9 @@ import com.xblackbytesx.slopbuddy.ui.AgentKey
 import com.xblackbytesx.slopbuddy.ui.ChatKey
 import com.xblackbytesx.slopbuddy.ui.HomeKey
 import com.xblackbytesx.slopbuddy.ui.SessionKey
+import com.xblackbytesx.slopbuddy.ui.ShareKey
+import com.xblackbytesx.slopbuddy.share.ShareIntents
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -19,6 +22,9 @@ import com.xblackbytesx.slopbuddy.ui.SlopBuddyRoot
 import com.xblackbytesx.slopbuddy.ui.theme.SlopBuddyTheme
 
 class MainActivity : ComponentActivity() {
+    /** Shares that arrive while this window is open; only this window follows them. */
+    private val shares = MutableSharedFlow<List<NavKey>>(extraBufferCapacity = 1)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
@@ -26,19 +32,32 @@ class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
         val graph = graph
-        if (savedInstanceState == null) openFrom(intent)
+        // A share starts this window on "Send to…"; it opens in the sharing app's task, so
+        // a SlopBuddy you already had open elsewhere keeps its place.
+        val shared = if (savedInstanceState == null) shareKeys(intent) else null
+        if (savedInstanceState == null && shared == null) openFrom(intent)
         setContent {
             val theme by graph.prefs.theme.collectAsStateWithLifecycle()
             val trueBlack by graph.prefs.trueBlack.collectAsStateWithLifecycle()
             SlopBuddyTheme(theme, trueBlack) {
-                SlopBuddyRoot(graph)
+                SlopBuddyRoot(graph, start = shared ?: listOf(HomeKey), opens = shares)
             }
         }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        openFrom(intent)
+        val shared = shareKeys(intent)
+        if (shared != null) shares.tryEmit(shared) else openFrom(intent)
+    }
+
+    /**
+     * A share from another app (decision 36): its text and photos become a
+     * draft, prepared while you choose where it goes. Nothing is sent.
+     */
+    private fun shareKeys(intent: Intent): List<NavKey>? {
+        val share = ShareIntents.parse(intent) ?: return null
+        return listOf(HomeKey, ShareKey(graph.drafts.create(share)))
     }
 
     /**

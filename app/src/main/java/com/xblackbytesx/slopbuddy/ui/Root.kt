@@ -41,6 +41,10 @@ import com.xblackbytesx.slopbuddy.ui.theme.Motion
 import com.xblackbytesx.slopbuddy.ui.theme.Slop
 import com.xblackbytesx.slopbuddy.ui.theme.Space
 import com.xblackbytesx.slopbuddy.ui.theme.SpaceTheme
+import com.xblackbytesx.slopbuddy.ui.share.ShareScreen
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.merge
 import kotlinx.serialization.Serializable
 
 // Screens (decision 16). The back stack is plain state: predictive back,
@@ -51,10 +55,13 @@ import kotlinx.serialization.Serializable
 @Serializable data class AgentKey(val agentId: String) : NavKey
 /** [sessionId] null: a new session, created on the first message. */
 @Serializable data class JobsKey(val agentId: String) : NavKey
-@Serializable data class SessionKey(val agentId: String, val sessionId: String?) : NavKey
+/** [draftId]: a share to put in the message box (decision 36). */
+@Serializable data class SessionKey(val agentId: String, val sessionId: String?, val draftId: String? = null) : NavKey
 /** [chatId] null: a new chat, saved on the first message. */
 @Serializable data object AddServerKey : NavKey
-@Serializable data class ChatKey(val chatId: String?) : NavKey
+@Serializable data class ChatKey(val chatId: String?, val draftId: String? = null) : NavKey
+/** "Send to…": where a share from another app goes (decision 36). */
+@Serializable data class ShareKey(val draftId: String) : NavKey
 
 /** Navigation for screens, without handing them the back stack. */
 class Nav(private val stack: MutableList<NavKey>) {
@@ -62,6 +69,8 @@ class Nav(private val stack: MutableList<NavKey>) {
     fun back() { if (stack.size > 1) stack.removeAt(stack.lastIndex) }
     /** Replaces the top screen (a new session becoming a saved one keeps one back step). */
     fun replace(key: NavKey) { if (stack.isNotEmpty()) stack[stack.lastIndex] = key else stack.add(key) }
+    /** Replaces the top screen with [keys], so back walks through them ("Send to…" leaving itself). */
+    fun replaceWith(vararg keys: NavKey) { if (stack.size > 1) stack.removeAt(stack.lastIndex); stack.addAll(keys) }
 }
 
 val LocalNav = staticCompositionLocalOf<Nav> { error("no Nav") }
@@ -71,12 +80,13 @@ val LocalSharedScope = staticCompositionLocalOf<SharedTransitionScope?> { null }
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-fun SlopBuddyRoot(graph: AppGraph) {
+fun SlopBuddyRoot(graph: AppGraph, start: List<NavKey> = listOf(HomeKey), opens: Flow<List<NavKey>> = emptyFlow()) {
     SystemBars()
-    val stack = rememberNavBackStack(HomeKey)
+    val stack = rememberNavBackStack(*start.toTypedArray())
     val nav = remember(stack) { Nav(stack) }
+    // Screens to open: from a notification tap (app-wide), or a share sent to this window.
     LaunchedEffect(stack) {
-        graph.opens.collect { keys ->
+        merge(graph.opens, opens).collect { keys ->
             stack.clear()
             stack.addAll(keys)
         }
@@ -111,10 +121,11 @@ fun SlopBuddyRoot(graph: AppGraph) {
                     entry<SettingsKey> { SettingsScreen(graph) }
                     entry<AgentKey> { key -> AgentScreen(graph, key.agentId) }
                     entry<JobsKey> { key -> JobsScreen(graph, key.agentId) }
-                    entry<SessionKey> { key -> SessionScreen(graph, key.agentId, key.sessionId) }
+                    entry<SessionKey> { key -> SessionScreen(graph, key.agentId, key.sessionId, key.draftId) }
+                    entry<ShareKey> { key -> ShareScreen(graph, key.draftId) }
                     // Chat screens carry the Chats accent: slate, not brass (decision 11).
                     entry<AddServerKey> { SpaceTheme(Space.CHATS) { AddServerScreen(graph) } }
-                    entry<ChatKey> { key -> SpaceTheme(Space.CHATS) { ChatScreen(graph, key.chatId) } }
+                    entry<ChatKey> { key -> SpaceTheme(Space.CHATS) { ChatScreen(graph, key.chatId, key.draftId) } }
                 },
             )
         }

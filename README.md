@@ -45,12 +45,12 @@ chat with your own models, Converge personas included.
   <tr>
     <td><img src="docs/screenshots/scheduled.png" alt="An agent's scheduled jobs with run now and pause"></td>
     <td><img src="docs/screenshots/session-models.png" alt="Picking a model for one agent session"></td>
-    <td></td>
+    <td><img src="docs/screenshots/share.png" alt="Send to: a shared link and photo, with your agents' sessions to pick from"></td>
   </tr>
   <tr>
     <td align="center">Scheduled jobs</td>
     <td align="center">A model per session</td>
-    <td></td>
+    <td align="center">Share to SlopBuddy</td>
   </tr>
 </table>
 
@@ -71,6 +71,11 @@ for you.
 - Approvals: when the agent wants to do something risky, a sheet shows
   what and the exact command. Allow once, for this session, or not at all.
 - Send a follow-up while it works to steer it, or stop it.
+- Show your agent photos: pick up to ten for a message. They are made
+  smaller and their location and camera details are removed first.
+- Share to SlopBuddy from any app: a link, some text or photos land in
+  the message box of the session or chat you pick, ready to add to. Nothing
+  is sent until you press Send.
 - Pick another model for one session from the models your agent can use;
   the agent's default stays as it is everywhere else.
 - See what your agent does on a schedule: when each job runs next, how
@@ -117,6 +122,9 @@ for you.
   talks to the servers you add.
 - Agent answers can't load images or run code in the app, and every link
   shows where it goes before it opens.
+- Photos are picked with Android's photo picker, so SlopBuddy never sees
+  your other photos and needs no storage permission. Location and camera
+  details are stripped before a photo leaves the phone.
 - Notifications follow your phone's setting for sensitive content on the
   lock screen; hidden, they only say "an agent needs you". Commands never
   appear in a notification, and answering one needs the phone unlocked.

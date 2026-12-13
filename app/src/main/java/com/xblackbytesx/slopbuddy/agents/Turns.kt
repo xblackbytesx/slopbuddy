@@ -38,7 +38,8 @@ data class Step(
 sealed interface TranscriptItem {
     val key: String
 
-    data class You(override val key: String, val text: String) : TranscriptItem
+    /** [photos]: how many photos went with it (decision 37); Hermes keeps them, we show a chip. */
+    data class You(override val key: String, val text: String, val photos: Int = 0) : TranscriptItem
     data class Agent(override val key: String, val parts: List<TurnPart>) : TranscriptItem
 }
 
@@ -61,7 +62,9 @@ object Transcript {
             when (m.role) {
                 "user" -> {
                     flush()
-                    if (m.text.isNotBlank()) items += TranscriptItem.You("u:${m.stableId}", m.text)
+                    val photos = m.photoCount
+                    val text = if (photos > 0) m.photoText else m.text
+                    if (text.isNotBlank() || photos > 0) items += TranscriptItem.You("u:${m.stableId}", text, photos)
                 }
                 "assistant" -> {
                     val p = agentParts(m)
@@ -112,6 +115,8 @@ data class LiveTurn(
     val sessionId: String?,
     val yourText: String,
     val parts: List<TurnPart> = emptyList(),
+    /** Paths of the photos you sent (decision 37), shown as thumbnails while the turn is live. */
+    val yourPhotos: List<String> = emptyList(),
     val approval: ApprovalRequest? = null,
     val phase: Phase = Phase.STARTING,
     val error: String? = null,

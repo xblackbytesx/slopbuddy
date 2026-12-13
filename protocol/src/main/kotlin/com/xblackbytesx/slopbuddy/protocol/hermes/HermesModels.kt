@@ -89,6 +89,18 @@ data class HermesMessage(
     val text: String
         get() = contentText(content)
 
+    /**
+     * Photos sent with this message (decision 37). Hermes keeps them on the
+     * server and notes each one in the text as `[Image attached at: path]`;
+     * the parts may also still be listed. [photoText] is the text without
+     * those notes.
+     */
+    val photoCount: Int
+        get() = maxOf(imagePartCount(content), PhotoNotes.count(text))
+
+    val photoText: String
+        get() = PhotoNotes.strip(text)
+
     /** The tool calls an assistant message made: (call id, tool name). */
     val requestedToolCalls: List<Pair<String?, String>>
         get() = (toolCalls as? JsonArray).orEmpty().mapNotNull { call ->
@@ -197,6 +209,20 @@ internal fun contentText(content: JsonElement?): String = when (content) {
     is JsonObject -> content["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
 }
 
+internal fun imagePartCount(content: JsonElement?): Int = (content as? JsonArray).orEmpty().count { part ->
+    (part as? JsonObject)?.get("type")?.jsonPrimitive?.contentOrNull in setOf("image_url", "input_image")
+}
+
+/** Hermes's notes for photos in a saved message: `[Image attached at: …]` or `[Image attached: …]`. */
+object PhotoNotes {
+    private val NOTE = Regex("""^\[Image attached(?: at)?: [^\n]*]$""")
+
+    fun count(text: String): Int = text.lineSequence().count { NOTE.matches(it.trim()) }
+
+    fun strip(text: String): String =
+        text.lines().filterNot { NOTE.matches(it.trim()) }.joinToString("\n").trimEnd()
+}
+
 internal fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
 internal fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
 internal fun JsonObject.num(key: String): Double? = (this[key] as? JsonPrimitive)?.doubleOrNull
@@ -226,6 +252,22 @@ data class ProviderModels(
 /** A model for one session's runs: sent as `model` and `provider` with every run. */
 @Serializable
 data class RunModel(val model: String, val provider: String? = null)
+
+/**
+ * A photo sent with a run (decision 37): already shrunk and stripped of
+ * metadata by the app, as one of the types Hermes accepts.
+ */
+class RunImage(val mime: String, val bytes: ByteArray) {
+    init { require(mime in TYPES) { "Hermes takes PNG, JPEG, GIF or WebP" } }
+
+    override fun toString() = "RunImage($mime, ${bytes.size} bytes)"
+
+    companion object {
+        val TYPES = setOf("image/png", "image/jpeg", "image/gif", "image/webp")
+        /** Hermes refuses more in one message. */
+        const val MAX_PER_MESSAGE = 10
+    }
+}
 
 /** A scheduled job (decision 34), as GET /api/jobs gives it. Times are ISO-8601 strings. */
 @Serializable

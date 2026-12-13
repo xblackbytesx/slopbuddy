@@ -1,5 +1,14 @@
 package com.xblackbytesx.slopbuddy
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.net.Uri
+import androidx.navigation3.runtime.NavKey
+import com.xblackbytesx.slopbuddy.share.ShareIn
+import com.xblackbytesx.slopbuddy.ui.HomeKey
+import com.xblackbytesx.slopbuddy.ui.ShareKey
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -82,10 +91,10 @@ class ScreenshotTest {
         graph.agents.add("Household", "https://hermes-partner-api.example.org", null, "other")
     }
 
-    private fun show(theme: ThemeMode = ThemeMode.LIGHT, trueBlack: Boolean = false) {
+    private fun show(theme: ThemeMode = ThemeMode.LIGHT, trueBlack: Boolean = false, start: List<NavKey> = listOf(HomeKey)) {
         graph.prefs.setTheme(theme)
         graph.prefs.setTrueBlack(trueBlack)
-        rule.setContent { SlopBuddyTheme(theme, trueBlack) { SlopBuddyRoot(graph) } }
+        rule.setContent { SlopBuddyTheme(theme, trueBlack) { SlopBuddyRoot(graph, start) } }
     }
 
     private fun shot(name: String) {
@@ -180,7 +189,7 @@ class ScreenshotTest {
 
         rule.onNode(hasSetTextAction()).performTextInput("And which hotel near the Graslei?")
         rule.onNodeWithContentDescription("Send").performClick()
-        rule.waitUntil(5_000) { hermes.runsStarted.isNotEmpty() }
+        waitForApp(what = "the run to start") { hermes.runsStarted.isNotEmpty() }
         val run = hermes.runsStarted.single()
         assertTrue(run, run.contains("\"model\":\"anthropic/claude-sonnet-5.5\"") && run.contains("\"provider\":\"openrouter\""))
     }
@@ -240,6 +249,42 @@ class ScreenshotTest {
         waitForText("through Converge")
         rule.waitForIdle()
         assertTrue(rule.onAllNodesWithText("What should Sir SlopALot do?").fetchSemanticsNodes().isEmpty())
+    }
+
+    /** Decisions 36 and 37: a shared link and photo, sent to a new session as one message. */
+    @Test fun shareAPhotoToANewSession() {
+        addAgents()
+        val photo = File(RuntimeEnvironment.getApplication().cacheDir, "leaf.jpg").also { f ->
+            val bitmap = Bitmap.createBitmap(1600, 1200, Bitmap.Config.ARGB_8888)
+            Canvas(bitmap).apply {
+                drawColor(Color.rgb(226, 232, 214))
+                drawCircle(800f, 600f, 420f, Paint().apply { color = Color.rgb(96, 140, 72) })
+            }
+            f.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+        }
+        val draft = graph.drafts.create(ShareIn("Pothos care guide\nhttps://example.org/pothos", listOf(Uri.fromFile(photo)), 0))
+        show(start = listOf(HomeKey, ShareKey(draft)))
+        waitForText("Send to…")
+        waitForText("Location and camera details are removed")
+        waitForApp(what = "the photo to be prepared") { graph.drafts.current(draft)?.preparing == 0 }
+        waitForText("Couldn't load Household's sessions")
+        waitForText("Weekend in Ghent")
+        rule.waitForIdle()
+        shot("share")
+
+        rule.onAllNodesWithText("New session")[0].performClick()
+        waitForText("Pothos care guide")
+        waitForApp(what = "the draft to be taken") { graph.drafts.current(draft) == null }
+        rule.onNode(hasSetTextAction()).performTextInput("\nIs mine getting too much sun? ")
+        rule.waitForIdle()
+        shot("share-composer")
+
+        rule.onNodeWithContentDescription("Send").performClick()
+        waitForApp(what = "the run to start") { hermes.runsStarted.isNotEmpty() }
+        val run = hermes.runsStarted.single()
+        assertTrue(run, "\"type\":\"image_url\"" in run && "data:image/jpeg;base64," in run)
+        assertTrue(run, "Pothos care guide" in run && "too much sun" in run)
+        assertTrue("the share's text never sent by itself", hermes.runsStarted.size == 1)
     }
 
     @Test fun darkTheme() {

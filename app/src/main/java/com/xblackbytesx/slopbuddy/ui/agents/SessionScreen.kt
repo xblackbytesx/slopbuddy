@@ -1,5 +1,9 @@
 package com.xblackbytesx.slopbuddy.ui.agents
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -32,6 +36,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Stop
@@ -74,6 +80,8 @@ import com.xblackbytesx.slopbuddy.agents.TranscriptItem
 import com.xblackbytesx.slopbuddy.data.Agent
 import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalChoice
 import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalRequest
+import com.xblackbytesx.slopbuddy.protocol.hermes.RunImage
+import com.xblackbytesx.slopbuddy.ui.common.PhotoStrip
 import com.xblackbytesx.slopbuddy.ui.common.Portrait
 import com.xblackbytesx.slopbuddy.ui.common.TopBar
 import com.xblackbytesx.slopbuddy.ui.common.FollowBottom
@@ -89,10 +97,13 @@ import com.xblackbytesx.slopbuddy.ui.theme.Slop
 import com.xblackbytesx.slopbuddy.ui.theme.SlopShapes
 
 @Composable
-fun SessionScreen(graph: AppGraph, agentId: String, sessionId: String?) {
+fun SessionScreen(graph: AppGraph, agentId: String, sessionId: String?, draftId: String? = null) {
     val agents by graph.hub.agents.collectAsStateWithLifecycle()
     val agent = agents?.firstOrNull { it.id == agentId } ?: return
-    val vm: SessionViewModel = viewModel(key = "$agentId/${sessionId ?: "new"}") { SessionViewModel(graph, agentId, sessionId) }
+    val vm: SessionViewModel = viewModel(key = "$agentId/${sessionId ?: "new"}") { SessionViewModel(graph, agentId, sessionId, draftId) }
+    val photos by vm.photos.collectAsStateWithLifecycle()
+    val preparing by vm.preparing.collectAsStateWithLifecycle()
+    val draftText by vm.draftText.collectAsStateWithLifecycle()
     val ui by vm.ui.collectAsStateWithLifecycle()
     val live by vm.live.collectAsStateWithLifecycle()
     val shownSession by vm.session.collectAsStateWithLifecycle()
@@ -111,7 +122,8 @@ fun SessionScreen(graph: AppGraph, agentId: String, sessionId: String?) {
 
     CompositionLocalProvider(LocalLinkHandler provides LinkHandler { linkToConfirm = it }) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
-            TopBar(title = ui.title ?: live?.yourText?.lineSequence()?.firstOrNull() ?: if (shownSession == null) "New session" else null) {
+            val liveTitle = live?.let { l -> l.yourText.lineSequence().firstOrNull()?.takeIf { it.isNotBlank() } ?: if (l.yourPhotos.isNotEmpty()) "Photo" else null }
+            TopBar(title = ui.title ?: liveTitle ?: if (shownSession == null) "New session" else null) {
                 Portrait(agent.name, agent.hue, if (live?.phase == Phase.NEEDS_YOU) Activity.NEEDS_YOU else if (live?.isActive == true) Activity.WORKING else Activity.IDLE, 28.dp, Modifier.padding(end = 12.dp))
             }
             SessionModelChip(
@@ -126,6 +138,7 @@ fun SessionScreen(graph: AppGraph, agentId: String, sessionId: String?) {
                 items = ui.items,
                 live = live,
                 sending = ui.sending,
+                sendingPhotos = ui.sendingPhotos,
                 empty = shownSession == null && live == null && ui.sending == null,
                 loading = ui.loading,
                 error = ui.error,
@@ -142,6 +155,12 @@ fun SessionScreen(graph: AppGraph, agentId: String, sessionId: String?) {
                 onSend = { askNotifications(); sent++; vm.send(it) },
                 onStop = vm::stop,
                 agentName = agent.name,
+                photos = photos.map { it.path },
+                preparing = preparing,
+                onAddPhotos = vm::addPhotos,
+                onRemovePhoto = { i -> photos.getOrNull(i)?.let(vm::removePhoto) },
+                draftText = draftText,
+                onDraftShown = vm::draftShown,
             )
         }
     }
@@ -173,6 +192,7 @@ private fun Transcript(
     items: List<TranscriptItem>,
     live: LiveTurn?,
     sending: String?,
+    sendingPhotos: List<String>,
     empty: Boolean,
     loading: Boolean,
     error: String?,
@@ -237,13 +257,13 @@ private fun Transcript(
                     LiveFooter(live, onReview)
                 }
             }
-            item(key = "live-you") { YourTurn(live.yourText, Modifier.animateItem()) }
+            item(key = "live-you") { YourTurn(live.yourText, Modifier.animateItem(), photos = live.yourPhotos) }
         } else if (sending != null) {
-            item(key = "live-you") { YourTurn(sending, Modifier.animateItem(), pending = true) }
+            item(key = "live-you") { YourTurn(sending, Modifier.animateItem(), pending = true, photos = sendingPhotos) }
         }
         items(saved.asReversed(), key = { it.key }) { item ->
             when (item) {
-                is TranscriptItem.You -> YourTurn(item.text, Modifier.animateItem())
+                is TranscriptItem.You -> YourTurn(item.text, Modifier.animateItem(), photoCount = item.photos)
                 is TranscriptItem.Agent -> AgentTurn(agent, item.parts, Modifier.animateItem())
             }
         }
@@ -251,90 +271,124 @@ private fun Transcript(
 }
 
 @Composable
-private fun Composer(running: Boolean, onSend: (String) -> Unit, onStop: () -> Unit, agentName: String) {
+private fun Composer(
+    running: Boolean,
+    onSend: (String) -> Unit,
+    onStop: () -> Unit,
+    agentName: String,
+    photos: List<String>,
+    preparing: Int,
+    onAddPhotos: (List<Uri>) -> Unit,
+    onRemovePhoto: (Int) -> Unit,
+    draftText: String?,
+    onDraftShown: () -> Unit,
+) {
     val p = Slop.palette
     val haptics = LocalHapticFeedback.current
     val field = rememberTextFieldState()
-    val hasText = field.text.isNotBlank()
-    Row(
-        Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 12.dp),
-        verticalAlignment = Alignment.Bottom,
-    ) {
-        Box(
-            Modifier
-                .weight(1f)
-                .heightIn(min = 52.dp)
-                .clip(SlopShapes.agentInput)
-                .background(p.raised)
-                .padding(horizontal = 18.dp, vertical = 14.dp),
-            contentAlignment = Alignment.CenterStart,
+    // A share's text arrives once (decision 36); it is yours to edit before sending.
+    LaunchedEffect(draftText) {
+        if (draftText != null) {
+            field.setTextAndPlaceCursorAtEnd(draftText)
+            onDraftShown()
+        }
+    }
+    // Android's photo picker: no permission, and only the photos you choose reach the app (decision 37).
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(RunImage.MAX_PER_MESSAGE)) { uris ->
+        if (uris.isNotEmpty()) onAddPhotos(uris)
+    }
+    // Photos go with a new message; while the agent works, only words can be added.
+    val hasText = field.text.isNotBlank() || (!running && photos.isNotEmpty() && preparing == 0)
+    Column(Modifier.fillMaxWidth()) {
+        PhotoStrip(photos, preparing, onRemovePhoto, Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp))
+        Row(
+            Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.Bottom,
         ) {
-            if (field.text.isEmpty()) {
-                Text(
-                    if (running) "Add to what $agentName is doing" else "Message $agentName",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = p.inkFaint,
+            IconButton(
+                onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                enabled = !running && photos.size + preparing < RunImage.MAX_PER_MESSAGE,
+                modifier = Modifier.size(52.dp),
+            ) {
+                Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = "Add photos", tint = if (running) p.inkFaint else p.inkMuted)
+            }
+            Spacer(Modifier.width(4.dp))
+            Box(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 52.dp)
+                    .clip(SlopShapes.agentInput)
+                    .background(p.raised)
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (field.text.isEmpty()) {
+                    Text(
+                        if (running) "Add to what $agentName is doing" else "Message $agentName",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = p.inkFaint,
+                    )
+                }
+                BasicTextField(
+                    state = field,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = p.ink),
+                    cursorBrush = SolidColor(Slop.space.accent),
+                    lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
-            BasicTextField(
-                state = field,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = p.ink),
-                cursorBrush = SolidColor(Slop.space.accent),
-                lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-        Spacer(Modifier.width(8.dp))
-        // One button that changes meaning: send, add to the running task, or stop.
-        val mode = when {
-            hasText && running -> "steer"
-            hasText -> "send"
-            running -> "stop"
-            else -> "idle"
-        }
-        AnimatedContent(
-            mode,
-            transitionSpec = { (fadeIn() + scaleIn(initialScale = 0.8f)) togetherWith (fadeOut() + scaleOut(targetScale = 0.8f)) },
-            label = "composerAction",
-        ) { m ->
-            val stop = m == "stop"
-            IconButton(
-                onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                    if (stop) onStop() else {
-                        onSend(field.text.toString())
-                        field.clearText()
-                    }
-                },
-                enabled = m != "idle",
-                modifier = Modifier
-                    .size(52.dp)
-                    .clip(SlopShapes.portrait)
-                    .background(
+            Spacer(Modifier.width(8.dp))
+            // One button that changes meaning: send, add to the running task, or stop.
+            val mode = when {
+                hasText && running -> "steer"
+                hasText -> "send"
+                running -> "stop"
+                else -> "idle"
+            }
+            AnimatedContent(
+                mode,
+                transitionSpec = { (fadeIn() + scaleIn(initialScale = 0.8f)) togetherWith (fadeOut() + scaleOut(targetScale = 0.8f)) },
+                label = "composerAction",
+            ) { m ->
+                val stop = m == "stop"
+                IconButton(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                        if (stop) onStop() else {
+                            onSend(field.text.toString())
+                            field.clearText()
+                        }
+                    },
+                    enabled = m != "idle",
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(SlopShapes.portrait)
+                        .background(
+                            when (m) {
+                                "idle" -> p.sunken
+                                "stop" -> p.attentionSoft
+                                else -> Slop.space.accent
+                            },
+                        ),
+                ) {
+                    Icon(
                         when (m) {
-                            "idle" -> p.sunken
-                            "stop" -> p.attentionSoft
-                            else -> Slop.space.accent
+                            "stop" -> Icons.Rounded.Stop
+                            "steer" -> Icons.Rounded.SubdirectoryArrowRight
+                            else -> Icons.AutoMirrored.Rounded.Send
                         },
-                    ),
-            ) {
-                Icon(
-                    when (m) {
-                        "stop" -> Icons.Rounded.Stop
-                        "steer" -> Icons.Rounded.SubdirectoryArrowRight
-                        else -> Icons.AutoMirrored.Rounded.Send
-                    },
-                    contentDescription = when (m) {
-                        "stop" -> "Stop"
-                        "steer" -> "Add to the running task"
-                        else -> "Send"
-                    },
-                    tint = when (m) {
-                        "idle" -> p.inkFaint
-                        "stop" -> p.attention
-                        else -> Slop.space.onAccent
-                    },
-                )
+                        contentDescription = when (m) {
+                            "stop" -> "Stop"
+                            "steer" -> "Add to the running task"
+                            else -> "Send"
+                        },
+                        tint = when (m) {
+                            "idle" -> p.inkFaint
+                            "stop" -> p.attention
+                            else -> Slop.space.onAccent
+                        },
+                    )
+                }
             }
         }
     }
@@ -422,6 +476,8 @@ private fun ApprovalSheet(agent: Agent, request: ApprovalRequest, onAnswer: (App
  */
 internal fun visibleSaved(items: List<TranscriptItem>, live: LiveTurn?): List<TranscriptItem> {
     if (live == null) return items
-    val cut = items.indexOfLast { it is TranscriptItem.You && it.text.trim() == live.yourText.trim() }
+    // A photo with no words: Hermes saves it with words of its own, so match on the photo.
+    val photoOnly = live.yourText.isBlank() && live.yourPhotos.isNotEmpty()
+    val cut = items.indexOfLast { it is TranscriptItem.You && (it.text.trim() == live.yourText.trim() || (photoOnly && it.photos > 0)) }
     return if (cut >= 0 && items.subList(cut, items.size).none { it is TranscriptItem.You && it !== items[cut] }) items.subList(0, cut) else items
 }

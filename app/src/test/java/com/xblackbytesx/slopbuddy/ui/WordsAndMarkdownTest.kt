@@ -75,4 +75,14 @@ class WordsAndMarkdownTest {
         assertEquals(saved, visibleSaved(saved, null))
         assertEquals(saved, visibleSaved(saved, LiveTurn("run", "s", "Something else")))
     }
+
+    @Test fun `a live photo with no words hides its saved copy, which Hermes gave words`() {
+        val saved = listOf(
+            TranscriptItem.You("u1", "Hello"),
+            TranscriptItem.Agent("a1", emptyList()),
+            TranscriptItem.You("u2", "What do you see in this image?", photos = 1),
+        )
+        val live = LiveTurn("run", "s", "", yourPhotos = listOf("/cache/p.jpg"))
+        assertEquals(saved.take(2), visibleSaved(saved, live))
+    }
 }

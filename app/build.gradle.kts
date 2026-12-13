@@ -40,8 +40,8 @@ android {
         targetSdk = 37
         // CI passes both from the tag; the defaults follow the same scheme
         // (major * 1000000 + minor * 1000 + patch) so local builds match the next release.
-        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 1000
-        versionName = (project.findProperty("appVersionName") as String?) ?: "0.1.0"
+        versionCode = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 2000
+        versionName = (project.findProperty("appVersionName") as String?) ?: "0.2.0"
     }
 
     signingConfigs {

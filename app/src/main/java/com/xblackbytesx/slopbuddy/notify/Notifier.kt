@@ -92,7 +92,7 @@ class Notifier(private val context: Context) {
         val body = when {
             run.turn.phase == Phase.FAILED -> run.turn.error ?: "It ran into a problem."
             reply != null -> plainPreview(reply)
-            else -> firstLine(run.turn.yourText)
+            else -> firstLine(run.turn.yourText).ifBlank { if (run.turn.yourPhotos.isNotEmpty()) "Your photo" else "" }
         }
         manager.notify(
             id,

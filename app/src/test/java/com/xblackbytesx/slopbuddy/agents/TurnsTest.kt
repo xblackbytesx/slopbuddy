@@ -41,6 +41,16 @@ class TurnsTest {
         assertTrue(items.isEmpty())
     }
 
+    @Test fun `a sent photo becomes a chip, its server path never shown`() {
+        val items = Transcript.build(messages("""[
+            {"id":1,"role":"user","content":"Which plant is this?\n\n[Image attached at: /opt/data/cache/images/api_1.jpg]"},
+            {"id":2,"role":"user","content":"What do you see in this image?\n\n[Image attached at: /a.jpg]\n[Image attached at: /b.jpg]"}
+        ]"""))
+        assertEquals(TranscriptItem.You("u:1", "Which plant is this?", photos = 1), items[0])
+        assertEquals(2, (items[1] as TranscriptItem.You).photos)
+        assertTrue(items.none { "/opt/data" in (it as TranscriptItem.You).text })
+    }
+
     private fun live() = LiveTurn(runId = "run_1", sessionId = "s", yourText = "Clean up")
 
     private fun LiveTurn.feed(vararg events: RunEvent) = events.fold(this, LiveTurnReducer::reduce)

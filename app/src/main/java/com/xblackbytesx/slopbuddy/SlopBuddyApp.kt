@@ -20,6 +20,8 @@ import com.xblackbytesx.slopbuddy.data.Prefs
 import com.xblackbytesx.slopbuddy.protocol.Wire
 import com.xblackbytesx.slopbuddy.security.SecretBox
 import com.xblackbytesx.slopbuddy.security.SecretCodec
+import com.xblackbytesx.slopbuddy.share.DraftStore
+import com.xblackbytesx.slopbuddy.share.PhotoPrep
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -34,6 +36,7 @@ class SlopBuddyApp : Application() {
         super.onCreate()
         graph.notifier.createChannels()
         graph.hub.restore()
+        graph.scope.launch(Dispatchers.IO) { graph.drafts.prune() }
         graph.scope.launch { graph.servers.load() }
         graph.watchNetwork()
         graph.watcher.start()
@@ -105,6 +108,12 @@ class AppGraph(
             scope = scope,
         )
     }
+
+    /** Shares waiting to be sent somewhere, and every prepared photo (decisions 36, 37). */
+    val drafts = DraftStore.forApp(context.cacheDir, scope, context.contentResolver)
+
+    /** Prepares photos picked in a message box (decision 37), next to the shared ones. */
+    fun photoPrep() = PhotoPrep(context.contentResolver, drafts.photoDir)
 
     /** Whether any SlopBuddy screen is visible; nothing is notified while it is (decision 28). */
     val foreground = MutableStateFlow(false)
