@@ -1,5 +1,22 @@
 package com.xblackbytesx.slopbuddy.ui.chats
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.text.style.TextAlign
+import com.xblackbytesx.slopbuddy.data.chat.PhotoRow
+import com.xblackbytesx.slopbuddy.data.chat.PhotoWindow
+import com.xblackbytesx.slopbuddy.protocol.hermes.RunImage
+import com.xblackbytesx.slopbuddy.ui.common.PhotoStrip
+import com.xblackbytesx.slopbuddy.ui.common.PhotoThumb
 import android.content.ClipData
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
@@ -111,7 +128,12 @@ internal const val CONTEXT_WARN = 0.85f
  */
 @Composable
 fun ChatScreen(graph: AppGraph, chatId: String?, draftId: String? = null) {
-    val vm: ChatViewModel = viewModel(key = "chat/${chatId ?: "new"}") { ChatViewModel(graph, chatId) }
+    val vm: ChatViewModel = viewModel(key = "chat/${chatId ?: "new"}") { ChatViewModel(graph, chatId, draftId) }
+    val attached by vm.attached.collectAsStateWithLifecycle()
+    val preparing by vm.preparing.collectAsStateWithLifecycle()
+    val photos by vm.photos.collectAsStateWithLifecycle()
+    val problem by vm.problem.collectAsStateWithLifecycle()
+    val draftText by vm.draftText.collectAsStateWithLifecycle()
     val chat by vm.chat.collectAsStateWithLifecycle()
     val messages by vm.messages.collectAsStateWithLifecycle()
     val reply by vm.reply.collectAsStateWithLifecycle()
@@ -124,11 +146,10 @@ fun ChatScreen(graph: AppGraph, chatId: String?, draftId: String? = null) {
     var editing by rememberSaveable { mutableStateOf(false) }
     val field = rememberTextFieldState()
     // A share's text arrives once (decision 36), into the box, to edit before sending.
-    var draftUsed by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(draftId) {
-        if (draftId != null && !draftUsed) {
-            draftUsed = true
-            graph.drafts.take(draftId)?.text?.takeIf { it.isNotBlank() }?.let(field::setTextAndPlaceCursorAtEnd)
+    LaunchedEffect(draftText) {
+        draftText?.let {
+            field.setTextAndPlaceCursorAtEnd(it)
+            vm.draftShown()
         }
     }
 
@@ -153,6 +174,9 @@ fun ChatScreen(graph: AppGraph, chatId: String?, draftId: String? = null) {
             } else {
                 Conversation(
                     messages = list,
+                    photos = photos,
+                    photoPath = { graph.chats.fileOf(it).path },
+                    onSendAgain = vm::sendAgain,
                     live = live,
                     modelName = modelName ?: "",
                     currentModel = current?.model,
@@ -181,6 +205,11 @@ fun ChatScreen(graph: AppGraph, chatId: String?, draftId: String? = null) {
                 editing = editing,
                 enabled = current != null,
                 modelName = modelName,
+                photos = attached.map { it.path },
+                preparing = preparing,
+                problem = problem,
+                onAddPhotos = { vm.problemShown(); vm.addPhotos(it) },
+                onRemovePhoto = { i -> attached.getOrNull(i)?.let(vm::removePhoto) },
                 onSend = { text ->
                     askNotifications()
                     sent++
@@ -255,6 +284,9 @@ private fun ModelChip(name: String?, enabled: Boolean, onClick: () -> Unit) {
 @Composable
 private fun Conversation(
     messages: List<MessageRow>,
+    photos: Map<Long, List<PhotoRow>>,
+    photoPath: (PhotoRow) -> String,
+    onSendAgain: (PhotoRow) -> Unit,
     live: Reply?,
     modelName: String,
     currentModel: String?,
@@ -267,6 +299,9 @@ private fun Conversation(
     val state = rememberLazyListState()
     val lastYours = messages.lastOrNull { it.role == ChatMessage.USER }?.id
     val lastAnswer = messages.lastOrNull()?.takeIf { it.role == ChatMessage.ASSISTANT }?.id
+    // Decision 38: the same rule decides what is sent and what is labeled as no longer sent.
+    val sent = PhotoWindow.attached(messages)
+    val newestDropped = messages.lastOrNull { it.id !in sent && photos[it.id].orEmpty().isNotEmpty() }?.id
     // Newest at the bottom, anchored there while an answer grows (reverse layout, decision 31).
     FollowBottom(state, if (live != null) "live" else messages.lastOrNull()?.id, sentCount)
     if (messages.isEmpty() && live == null) {
@@ -306,7 +341,16 @@ private fun Conversation(
         }
         items(messages.asReversed(), key = { it.id }) { m ->
             if (m.role == ChatMessage.USER) {
-                YourBubble(m.content, canEdit = m.id == lastYours && !writing, onEdit = { onEdit(m.content) })
+                YourMessage(
+                    text = m.content,
+                    photos = photos[m.id].orEmpty(),
+                    photoPath = photoPath,
+                    stillSent = m.id in sent,
+                    explain = m.id == newestDropped,
+                    onSendAgain = onSendAgain,
+                    canEdit = m.id == lastYours && !writing,
+                    onEdit = { onEdit(m.content) },
+                )
             } else {
                 Answer(
                     // The chat's current model by its shown name; an earlier model by its id.
@@ -328,13 +372,78 @@ private fun Conversation(
     }
 }
 
+/**
+ * Your message: its photos above the bubble (decision 38). A photo the
+ * model no longer gets is dimmed and labeled; tapping offers "Send again".
+ * The newest such photo explains why, once per chat.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun YourMessage(
+    text: String,
+    photos: List<PhotoRow>,
+    photoPath: (PhotoRow) -> String,
+    stillSent: Boolean,
+    explain: Boolean,
+    onSendAgain: (PhotoRow) -> Unit,
+    canEdit: Boolean,
+    onEdit: () -> Unit,
+) {
+    val p = Slop.palette
+    var offer by remember { mutableStateOf<PhotoRow?>(null) }
+    Column(Modifier.fillMaxWidth().padding(start = 48.dp), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (photos.isNotEmpty()) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                photos.forEach { photo ->
+                    val size = if (photos.size == 1) 168.dp else 96.dp
+                    Box(
+                        Modifier
+                            .alpha(if (stillSent) 1f else 0.45f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(enabled = !stillSent, onClickLabel = "Send again") { offer = photo },
+                    ) {
+                        PhotoThumb(photoPath(photo), size)
+                    }
+                }
+            }
+            if (!stillSent) {
+                Row(
+                    Modifier.clip(SlopShapes.pill).background(p.sunken).padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("No longer sent", style = MaterialTheme.typography.labelSmall, color = p.inkMuted)
+                }
+                if (explain) {
+                    Text(
+                        "Photos go with your next ${PhotoWindow.FOLLOWING} messages; after that the model only remembers " +
+                            "what it said about them. Tap one to send it again.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.inkFaint,
+                        textAlign = TextAlign.End,
+                    )
+                }
+            }
+        }
+        if (text.isNotBlank()) YourBubble(text, canEdit, onEdit)
+    }
+    offer?.let { photo ->
+        AlertDialog(
+            onDismissRequest = { offer = null },
+            title = { Text("Send this photo again?") },
+            text = { Text("It goes back into the message box, to send with your next message.") },
+            confirmButton = { TextButton(onClick = { onSendAgain(photo); offer = null }) { Text("Add to message") } },
+            dismissButton = { TextButton(onClick = { offer = null }) { Text("Cancel") } },
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun YourBubble(text: String, canEdit: Boolean, onEdit: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     val copy = rememberCopy()
     val haptics = LocalHapticFeedback.current
-    Box(Modifier.fillMaxWidth().padding(start = 48.dp), contentAlignment = Alignment.CenterEnd) {
+    Box(contentAlignment = Alignment.CenterEnd) {
         Box {
             Text(
                 text,
@@ -419,14 +528,29 @@ private fun Composer(
     editing: Boolean,
     enabled: Boolean,
     modelName: String?,
+    photos: List<String>,
+    preparing: Int,
+    problem: String?,
+    onAddPhotos: (List<Uri>) -> Unit,
+    onRemovePhoto: (Int) -> Unit,
     onSend: (String) -> Unit,
     onStop: () -> Unit,
     onCancelEdit: () -> Unit,
 ) {
     val p = Slop.palette
     val haptics = LocalHapticFeedback.current
-    val hasText = field.text.isNotBlank()
+    // Android's photo picker: no permission, and only the photos you choose reach the app (decision 38).
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(RunImage.MAX_PER_MESSAGE)) { uris ->
+        if (uris.isNotEmpty()) onAddPhotos(uris)
+    }
+    // Editing changes the words only; photos go with a new message.
+    val canAttach = enabled && !editing && !writing
+    val hasText = field.text.isNotBlank() || (canAttach && photos.isNotEmpty() && preparing == 0)
     Column {
+        if (problem != null) {
+            Text(problem, style = MaterialTheme.typography.bodySmall, color = p.attention, modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp))
+        }
+        if (!editing) PhotoStrip(photos, preparing, onRemovePhoto, Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp))
         if (editing) {
             Row(Modifier.padding(start = 24.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Editing your last message", style = MaterialTheme.typography.labelMedium, color = Slop.space.accent, modifier = Modifier.weight(1f))
@@ -436,9 +560,17 @@ private fun Composer(
             }
         }
         Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 12.dp),
+            Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 12.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
+            IconButton(
+                onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                enabled = canAttach && photos.size + preparing < RunImage.MAX_PER_MESSAGE,
+                modifier = Modifier.size(52.dp),
+            ) {
+                Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = "Add photos", tint = if (canAttach) p.inkMuted else p.inkFaint)
+            }
+            Spacer(Modifier.width(4.dp))
             Box(
                 Modifier
                     .weight(1f)

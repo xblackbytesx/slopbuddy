@@ -11,6 +11,11 @@ import com.xblackbytesx.slopbuddy.chats.ReplyPhase
 import com.xblackbytesx.slopbuddy.data.LastChat
 import com.xblackbytesx.slopbuddy.data.chat.ChatRow
 import com.xblackbytesx.slopbuddy.data.chat.MessageRow
+import com.xblackbytesx.slopbuddy.data.chat.PhotoRow
+import com.xblackbytesx.slopbuddy.share.Attachments
+import com.xblackbytesx.slopbuddy.share.Photo
+import android.net.Uri
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -26,9 +31,29 @@ import kotlinx.coroutines.launch
  * message; the screen stays the same screen when it gets one, so nothing
  * animates mid-conversation.
  */
-class ChatViewModel(private val graph: AppGraph, initialChatId: String?) : ViewModel() {
+class ChatViewModel(private val graph: AppGraph, initialChatId: String?, draftId: String? = null) : ViewModel() {
     private val chatId = MutableStateFlow(initialChatId)
     val id: StateFlow<String?> = chatId.asStateFlow()
+
+    /** Something to say under the message box (a photo that couldn't be read). */
+    private val _problem = MutableStateFlow<String?>(null)
+    val problem: StateFlow<String?> = _problem.asStateFlow()
+
+    /** Photos waiting in the message box (decision 38). */
+    private val attachments = Attachments(viewModelScope, graph::photoPrep) { _problem.value = it }
+    val attached: StateFlow<List<Photo>> = attachments.photos
+    val preparing: StateFlow<Int> = attachments.preparing
+
+    /** A share's text for the message box, once (decision 36); the screen clears it after use. */
+    private val _draftText = MutableStateFlow<String?>(null)
+    val draftText: StateFlow<String?> = _draftText.asStateFlow()
+
+    init {
+        draftId?.let(graph.drafts::take)?.let { draft ->
+            attachments.addReady(draft.photos)
+            _draftText.value = draft.text.ifBlank { null }
+        }
+    }
 
     val chat: StateFlow<ChatRow?> = chatId
         .flatMapLatest { id -> if (id == null) flowOf(null) else graph.chats.chat(id) }
@@ -38,6 +63,12 @@ class ChatViewModel(private val graph: AppGraph, initialChatId: String?) : ViewM
     val messages: StateFlow<List<MessageRow>?> = chatId
         .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else graph.chats.messages(id) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), if (initialChatId == null) emptyList() else null)
+
+    /** Sent photos by message, with their files on this phone. */
+    val photos: StateFlow<Map<Long, List<PhotoRow>>> = chatId
+        .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else graph.chats.photos(id) }
+        .map { rows -> rows.groupBy { it.messageId } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     val reply: StateFlow<Reply?> = chatId
         .flatMapLatest { id -> if (id == null) flowOf(null) else graph.chatHub.reply(id) }
@@ -50,16 +81,34 @@ class ChatViewModel(private val graph: AppGraph, initialChatId: String?) : ViewM
     )
     val pending: StateFlow<ModelChoice?> = _pending.asStateFlow()
 
+    fun draftShown() { _draftText.value = null }
+
+    fun addPhotos(uris: List<Uri>) = attachments.add(uris)
+    fun removePhoto(photo: Photo) = attachments.remove(photo)
+
+    /** "Send again" (decision 38): a photo the model no longer gets goes back into the box. */
+    fun sendAgain(photo: PhotoRow) {
+        attachments.addCopy(graph.chats.fileOf(photo), photo.mime, photo.width, photo.height, graph.drafts.photoDir)
+    }
+
+    fun problemShown() { _problem.value = null }
+
     fun send(text: String) {
         val clean = text.trim()
-        if (clean.isEmpty()) return
+        if (clean.isEmpty() && attachments.photos.value.isEmpty()) return
+        val photos = attachments.takeAll()
         viewModelScope.launch {
-            val id = chatId.value
-            if (id == null) {
-                val choice = _pending.value ?: return@launch
-                chatId.value = graph.chatHub.start(choice, clean)
-            } else {
-                graph.chatHub.send(id, clean)
+            try {
+                val id = chatId.value
+                if (id == null) {
+                    val choice = _pending.value ?: return@launch attachments.restore(photos)
+                    chatId.value = graph.chatHub.start(choice, clean, photos)
+                } else if (!graph.chatHub.send(id, clean, photos)) {
+                    attachments.restore(photos)
+                }
+            } catch (e: Exception) {
+                attachments.restore(photos)
+                _problem.value = "Couldn't save your message."
             }
         }
     }

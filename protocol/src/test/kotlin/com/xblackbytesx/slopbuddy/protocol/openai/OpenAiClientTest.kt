@@ -114,4 +114,24 @@ class OpenAiClientTest {
         assertEquals(Split(null, "Plain answer"), ThinkTags.split("Plain answer"))
         assertEquals(Split(null, "a <think> in the middle"), ThinkTags.split("a <think> in the middle"))
     }
+
+    /** Decision 38: photos become image parts; a message without stays a plain string. */
+    @Test fun `photos go as image parts and plain messages stay strings`() {
+        val photo = com.xblackbytesx.slopbuddy.protocol.hermes.RunImage("image/png", byteArrayOf(1, 2, 3))
+        val body = Wire.json.encodeToString(
+            ChatRequest.serializer(),
+            ChatRequest(
+                "m",
+                listOf(
+                    ChatMessage(ChatMessage.USER, "Which plant?", listOf(photo)),
+                    ChatMessage(ChatMessage.ASSISTANT, "A pothos."),
+                    ChatMessage(ChatMessage.USER, "", listOf(photo)),
+                ),
+                stream = true,
+            ),
+        )
+        assertTrue(body, body.contains("""{"role":"user","content":[{"type":"text","text":"Which plant?"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AQID"}}]}"""))
+        assertTrue(body, body.contains("""{"role":"assistant","content":"A pothos."}"""))
+        assertTrue("no empty text part", body.contains("""{"role":"user","content":[{"type":"image_url","""))
+    }
 }

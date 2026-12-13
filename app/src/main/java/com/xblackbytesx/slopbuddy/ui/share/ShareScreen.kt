@@ -109,7 +109,7 @@ class ShareViewModel(private val graph: AppGraph, draftId: String) : ViewModel()
 /**
  * "Send to…" (decision 36): pick an agent session or a chat for what you
  * shared. The share then fills that message box; you send it yourself.
- * Photos go to agents only: chats keep no images yet.
+ * Photos go to both since decision 38.
  */
 @Composable
 fun ShareScreen(graph: AppGraph, draftId: String) {
@@ -132,16 +132,12 @@ fun ShareScreen(graph: AppGraph, draftId: String) {
             return@Column
         }
         val agentList = agents.orEmpty()
-        val hasPhotos = d.photos.isNotEmpty() || d.preparing > 0
         // Picking waits for the photos, so the message box gets all of them.
         val ready = d.preparing == 0
-        val showChats = !servers.isNullOrEmpty() && !hasPhotos
+        val showChats = !servers.isNullOrEmpty()
         if (agentList.isEmpty() && !showChats) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                EmptyState(
-                    if (hasPhotos) "No agent to send photos to" else "Nowhere to send this yet",
-                    if (hasPhotos) "Photos go to agents. Add one in SlopBuddy first." else "Add an agent or a chat server in SlopBuddy first.",
-                )
+                EmptyState("Nowhere to send this yet", "Add an agent or a chat server in SlopBuddy first.")
             }
             return@Column
         }
@@ -197,8 +193,6 @@ fun ShareScreen(graph: AppGraph, draftId: String) {
                         )
                     }
                 }
-            } else if (hasPhotos && !servers.isNullOrEmpty()) {
-                item(key = "nochats") { Quiet("Photos go to agents. Chats can take the text alone: share it without the photos.") }
             }
         }
     }

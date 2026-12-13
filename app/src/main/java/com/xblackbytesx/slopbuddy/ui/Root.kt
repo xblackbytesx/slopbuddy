@@ -42,6 +42,8 @@ import com.xblackbytesx.slopbuddy.ui.theme.Slop
 import com.xblackbytesx.slopbuddy.ui.theme.Space
 import com.xblackbytesx.slopbuddy.ui.theme.SpaceTheme
 import com.xblackbytesx.slopbuddy.ui.share.ShareScreen
+import com.xblackbytesx.slopbuddy.ui.settings.BackupScreen
+import com.xblackbytesx.slopbuddy.ui.settings.RestoreScreen
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.merge
@@ -59,6 +61,9 @@ import kotlinx.serialization.Serializable
 @Serializable data class SessionKey(val agentId: String, val sessionId: String?, val draftId: String? = null) : NavKey
 /** [chatId] null: a new chat, saved on the first message. */
 @Serializable data object AddServerKey : NavKey
+/** Backups and restore (decision 39). */
+@Serializable data object BackupKey : NavKey
+@Serializable data object RestoreKey : NavKey
 @Serializable data class ChatKey(val chatId: String?, val draftId: String? = null) : NavKey
 /** "Send to…": where a share from another app goes (decision 36). */
 @Serializable data class ShareKey(val draftId: String) : NavKey
@@ -119,6 +124,8 @@ fun SlopBuddyRoot(graph: AppGraph, start: List<NavKey> = listOf(HomeKey), opens:
                     entry<HomeKey> { HomeScreen(graph) }
                     entry<AddAgentKey> { AddAgentScreen(graph) }
                     entry<SettingsKey> { SettingsScreen(graph) }
+                    entry<BackupKey> { BackupScreen(graph) }
+                    entry<RestoreKey> { RestoreScreen(graph) }
                     entry<AgentKey> { key -> AgentScreen(graph, key.agentId) }
                     entry<JobsKey> { key -> JobsScreen(graph, key.agentId) }
                     entry<SessionKey> { key -> SessionScreen(graph, key.agentId, key.sessionId, key.draftId) }

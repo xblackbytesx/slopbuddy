@@ -52,6 +52,16 @@ chat with your own models, Converge personas included.
     <td align="center">A model per session</td>
     <td align="center">Share to SlopBuddy</td>
   </tr>
+  <tr>
+    <td><img src="docs/screenshots/chat-photos.png" alt="A chat with a photo that is no longer sent to the model, and why"></td>
+    <td><img src="docs/screenshots/backup.png" alt="Making an encrypted backup with a suggested passphrase"></td>
+    <td></td>
+  </tr>
+  <tr>
+    <td align="center">Photos in chats</td>
+    <td align="center">Encrypted backups</td>
+    <td></td>
+  </tr>
 </table>
 
 Most AI apps look like a terminal. SlopBuddy looks like a good notebook:
@@ -108,13 +118,23 @@ for you.
 - Chats name themselves after the first answer; rename them whenever.
 - A quiet notification when an answer is ready while you were elsewhere.
 - Switch a chat to another model or persona halfway through.
+- Show the model photos. To keep answers quick, a photo goes along with
+  your next two messages; after that it is marked "No longer sent", and
+  one tap sends it again.
+
+**Backups**
+- One encrypted file with your connections and settings, your chats, or
+  both. Save it anywhere and restore either part, or both, on a new phone.
+- Or let SlopBuddy put one in a folder you choose once a day, for example
+  a folder Syncthing or Nextcloud keeps in sync.
 
 ## Privacy and security
 
 - Your API keys are encrypted with a key that never leaves the phone's
   secure hardware, and only work while the phone is unlocked.
 - Chat history stays on the phone, protected by the phone's own
-  encryption. Nothing is backed up to the cloud or copied to a new phone.
+  encryption. Nothing goes to Android's cloud backup or device transfer;
+  the only way it leaves is an encrypted backup you make.
 - `https://` everywhere. Plain `http://` only to a local or VPN address
   (Tailscale and NetBird included), checked again on the actual
   connection.
@@ -125,6 +145,9 @@ for you.
 - Photos are picked with Android's photo picker, so SlopBuddy never sees
   your other photos and needs no storage permission. Location and camera
   details are stripped before a photo leaves the phone.
+- Backups are encrypted with a passphrase only you know (Argon2id and
+  AES-256-GCM). Putting your keys in one needs your fingerprint or screen
+  lock. SlopBuddy never stores the passphrase.
 - Notifications follow your phone's setting for sensitive content on the
   lock screen; hidden, they only say "an agent needs you". Commands never
   appear in a notification, and answering one needs the phone unlocked.

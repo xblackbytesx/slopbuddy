@@ -31,6 +31,12 @@ class SessionModels(dir: File) {
         write(next)
     }
 
+    /** Every pick, keyed `agent/session`, for a backup (decision 39). */
+    suspend fun all(): Map<String, RunModel> = mutex.withLock { load() }
+
+    /** Picks from a backup; the backup's pick wins for the same session. */
+    suspend fun putAll(picks: Map<String, RunModel>) = mutex.withLock { write(load() + picks) }
+
     suspend fun forgetAgent(agentId: String) = mutex.withLock {
         write(load().filterKeys { !it.startsWith("$agentId/") })
     }

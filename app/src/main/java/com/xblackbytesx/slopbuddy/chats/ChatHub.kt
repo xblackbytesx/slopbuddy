@@ -13,6 +13,7 @@ import com.xblackbytesx.slopbuddy.protocol.openai.OpenAiEndpoint
 import com.xblackbytesx.slopbuddy.protocol.openai.ThinkTags
 import com.xblackbytesx.slopbuddy.protocol.openai.Usage
 import com.xblackbytesx.slopbuddy.security.SecretUnavailable
+import com.xblackbytesx.slopbuddy.share.Photo
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
@@ -91,16 +92,18 @@ class ChatHub(
     fun knownModel(serverId: String, model: String): ModelEntry? = catalog.value[serverId]?.firstOrNull { it.id == model }
 
     /** Starts a chat with its first message and returns its id. */
-    suspend fun start(choice: ModelChoice, text: String): String {
-        val id = store.create(choice.serverId, choice.model, choice.title, choice.contextLength, text)
+    suspend fun start(choice: ModelChoice, text: String, photos: List<Photo> = emptyList()): String {
+        val id = store.create(choice.serverId, choice.model, choice.title, choice.contextLength, text, photos)
         generate(id)
         return id
     }
 
-    suspend fun send(chatId: String, text: String) {
-        if (replies.value[chatId]?.isWriting == true) return
-        store.addYours(chatId, text)
+    /** False when an answer is still being written: nothing was saved, so the photos stay with you. */
+    suspend fun send(chatId: String, text: String, photos: List<Photo> = emptyList()): Boolean {
+        if (replies.value[chatId]?.isWriting == true) return false
+        store.addYours(chatId, text, photos)
         generate(chatId)
+        return true
     }
 
     /** Answers your last message again (decision 27). */
@@ -230,7 +233,7 @@ class ChatHub(
     private fun nameChat(chatId: String) {
         scope.launch {
             val chat = store.chatNow(chatId) ?: return@launch
-            val history = store.history(chatId)
+            val history = store.history(chatId, withPhotos = false)
             if (chat.titleFinal || history.count { it.role == ChatMessage.USER } != 1) return@launch
             val transcript = history.joinToString("\n\n") { m ->
                 (if (m.role == ChatMessage.USER) "User: " else "Assistant: ") + m.content.take(1500)

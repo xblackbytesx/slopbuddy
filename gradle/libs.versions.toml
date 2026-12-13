@@ -20,6 +20,10 @@ commonmark = "0.33.0"
 # Chat history (M2): Room on SQLite, no extra native code (decision 21)
 room = "2.8.5"
 
+# Encrypted backups (decision 39): Argon2id only, through the lightweight API, never as a JCA
+# provider. 1.85+ for the 2026 advisories.
+bouncycastle = "1.86"
+
 # Startup performance
 profileinstaller = "1.4.1"
 # Baseline Profile generation (:baselineprofile, run against a phone).
@@ -38,6 +42,7 @@ kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-cor
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "coroutines" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "serialization" }
+bouncycastle-bcprov = { group = "org.bouncycastle", name = "bcprov-jdk18on", version.ref = "bouncycastle" }
 androidx-room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
 androidx-room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }
 androidx-room-compiler = { group = "androidx.room", name = "room-compiler", version.ref = "room" }

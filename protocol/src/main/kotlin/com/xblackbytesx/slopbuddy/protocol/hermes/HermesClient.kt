@@ -4,7 +4,6 @@ import com.xblackbytesx.slopbuddy.protocol.SseReader
 import com.xblackbytesx.slopbuddy.protocol.Wire
 import com.xblackbytesx.slopbuddy.protocol.WireError
 import java.io.IOException
-import java.util.Base64
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -113,7 +112,7 @@ class HermesClient(
                             addJsonObject {
                                 put("type", "image_url")
                                 putJsonObject("image_url") {
-                                    put("url", "data:${image.mime};base64," + Base64.getEncoder().encodeToString(image.bytes))
+                                    put("url", image.dataUrl())
                                 }
                             }
                         }

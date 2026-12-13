@@ -260,6 +260,9 @@ data class RunModel(val model: String, val provider: String? = null)
 class RunImage(val mime: String, val bytes: ByteArray) {
     init { require(mime in TYPES) { "Hermes takes PNG, JPEG, GIF or WebP" } }
 
+    /** As an `image_url` part carries it; also used for OpenAI-compatible chats (decision 38). */
+    fun dataUrl(): String = "data:$mime;base64," + java.util.Base64.getEncoder().encodeToString(bytes)
+
     override fun toString() = "RunImage($mime, ${bytes.size} bytes)"
 
     companion object {

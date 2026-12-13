@@ -12,6 +12,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import java.io.File
 import kotlinx.coroutines.flow.Flow
 
@@ -63,6 +65,26 @@ data class MessageRow(
     }
 }
 
+/**
+ * A photo sent with one of your messages (decision 38). [file] is relative
+ * to the chat photo folder in no-backup storage (`<chat id>/<name>`), so a
+ * restored backup (decision 39) finds it wherever that folder is.
+ */
+@Entity(
+    tableName = "message_photos",
+    foreignKeys = [ForeignKey(entity = MessageRow::class, parentColumns = ["id"], childColumns = ["messageId"], onDelete = ForeignKey.CASCADE)],
+    indices = [Index("messageId")],
+)
+data class PhotoRow(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val messageId: Long,
+    val position: Int,
+    val file: String,
+    val mime: String,
+    val width: Int,
+    val height: Int,
+)
+
 /** One search result: the chat, and the first message that matched (if the title didn't). */
 data class SearchHit(
     val id: String,
@@ -82,6 +104,9 @@ interface ChatDao {
     @Query("SELECT * FROM chats WHERE id = :id")
     fun chat(id: String): Flow<ChatRow?>
 
+    @Query("SELECT * FROM chats ORDER BY updatedAt DESC")
+    suspend fun chatsNow(): List<ChatRow>
+
     @Query("SELECT * FROM chats WHERE id = :id")
     suspend fun chatNow(id: String): ChatRow?
 
@@ -90,6 +115,25 @@ interface ChatDao {
 
     @Query("SELECT * FROM messages WHERE chatId = :chatId ORDER BY id")
     suspend fun messagesNow(chatId: String): List<MessageRow>
+
+    @Query("SELECT p.* FROM message_photos p JOIN messages m ON m.id = p.messageId WHERE m.chatId = :chatId ORDER BY p.messageId, p.position")
+    fun photos(chatId: String): Flow<List<PhotoRow>>
+
+    @Query("SELECT p.* FROM message_photos p JOIN messages m ON m.id = p.messageId WHERE m.chatId = :chatId ORDER BY p.messageId, p.position")
+    suspend fun photosNow(chatId: String): List<PhotoRow>
+
+    @Query("SELECT file FROM message_photos")
+    suspend fun photoFiles(): List<String>
+
+    @Insert
+    suspend fun insert(photo: PhotoRow): Long
+
+    @Query("DELETE FROM message_photos WHERE messageId IN (SELECT id FROM messages WHERE chatId = :chatId)")
+    suspend fun deletePhotos(chatId: String)
+
+    /** Rows whose message is gone, where SQLite foreign keys are off. */
+    @Query("DELETE FROM message_photos WHERE messageId NOT IN (SELECT id FROM messages)")
+    suspend fun deleteOrphanPhotos()
 
     @Insert
     suspend fun insert(chat: ChatRow)
@@ -140,13 +184,28 @@ interface ChatDao {
     suspend fun search(pattern: String): List<SearchHit>
 }
 
-@Database(entities = [ChatRow::class, MessageRow::class], version = 1, exportSchema = true)
+@Database(entities = [ChatRow::class, MessageRow::class, PhotoRow::class], version = 2, exportSchema = true)
 abstract class ChatDb : RoomDatabase() {
     abstract fun dao(): ChatDao
 
     companion object {
         /** In no-backup storage, like everything else (decision 8). */
         fun open(context: Context): ChatDb =
-            Room.databaseBuilder(context, ChatDb::class.java, File(context.noBackupFilesDir, "chats.db").path).build()
+            Room.databaseBuilder(context, ChatDb::class.java, File(context.noBackupFilesDir, "chats.db").path)
+                .addMigrations(MIGRATION_1_2)
+                .build()
+
+        /** Photos with your messages (decision 38). Written by hand, as decision 21 asks. */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `message_photos` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`messageId` INTEGER NOT NULL, `position` INTEGER NOT NULL, `file` TEXT NOT NULL, `mime` TEXT NOT NULL, " +
+                        "`width` INTEGER NOT NULL, `height` INTEGER NOT NULL, " +
+                        "FOREIGN KEY(`messageId`) REFERENCES `messages`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_message_photos_messageId` ON `message_photos` (`messageId`)")
+            }
+        }
     }
 }

@@ -1,5 +1,6 @@
 package com.xblackbytesx.slopbuddy
 
+import java.io.File
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
@@ -21,6 +22,13 @@ import com.xblackbytesx.slopbuddy.protocol.Wire
 import com.xblackbytesx.slopbuddy.security.SecretBox
 import com.xblackbytesx.slopbuddy.security.SecretCodec
 import com.xblackbytesx.slopbuddy.share.DraftStore
+import com.xblackbytesx.slopbuddy.backup.AutoBackup
+import com.xblackbytesx.slopbuddy.backup.Backups
+import com.xblackbytesx.slopbuddy.backup.SafFolder
+import com.xblackbytesx.slopbuddy.security.confirmIdentity
+import android.net.Uri
+import android.content.ContentResolver
+import android.provider.DocumentsContract
 import com.xblackbytesx.slopbuddy.share.PhotoPrep
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,8 +44,12 @@ class SlopBuddyApp : Application() {
         super.onCreate()
         graph.notifier.createChannels()
         graph.hub.restore()
-        graph.scope.launch(Dispatchers.IO) { graph.drafts.prune() }
+        graph.scope.launch(Dispatchers.IO) {
+            graph.drafts.prune()
+            runCatching { graph.chats.sweep() }
+        }
         graph.scope.launch { graph.servers.load() }
+        graph.scope.launch { graph.autoBackup.load() }
         graph.watchNetwork()
         graph.watcher.start()
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
@@ -55,6 +67,8 @@ class SlopBuddyApp : Application() {
                 if (--started == 0) {
                     graph.foreground.value = false
                     awaySince = System.currentTimeMillis()
+                    // Leaving the app, still unlocked: the moment for a daily automatic backup (decision 39).
+                    graph.scope.launch { runCatching { graph.autoBackup.runIfDue() } }
                 }
             }
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
@@ -97,7 +111,7 @@ class AppGraph(
 
     /** Chat history on this phone (decision 21). Opened on first use, off the main thread. */
     internal val chatDb: ChatDb by lazy { openChatDb(context) }
-    val chats: ChatStore by lazy { ChatStore(chatDb) }
+    val chats: ChatStore by lazy { ChatStore(chatDb, File(context.noBackupFilesDir, "chat-photos")) }
 
     val chatHub: ChatHub by lazy {
         ChatHub(
@@ -114,6 +128,49 @@ class AppGraph(
 
     /** Prepares photos picked in a message box (decision 37), next to the shared ones. */
     fun photoPrep() = PhotoPrep(context.contentResolver, drafts.photoDir)
+
+    val resolver: ContentResolver get() = context.contentResolver
+
+    /** The EFF large wordlist, for suggested backup passphrases (decision 39). */
+    fun wordlist(): List<String> =
+        context.resources.openRawResource(R.raw.eff_large_wordlist).bufferedReader().readLines().filter { it.isNotBlank() }
+
+    /** Encrypted backups (decision 39). */
+    val backups: Backups by lazy {
+        Backups(
+            agents = agents,
+            servers = servers,
+            sessionModels = hub.sessionModels,
+            prefs = prefs,
+            chats = { chats },
+            openKey = { sealed, aad -> secrets.open(sealed, aad).decodeToString() },
+            forgetAgent = hub::forget,
+            forgetServer = { chatHub.forgetServer(it) },
+            staging = context.cacheDir,
+            appVersion = BuildConfig.VERSION_NAME,
+        )
+    }
+
+    /** Daily backups to a folder you picked (decision 39). */
+    val autoBackup: AutoBackup by lazy {
+        AutoBackup(
+            dir = context.noBackupFilesDir,
+            secrets = secrets,
+            backups = backups,
+            folderFor = { SafFolder(context.contentResolver, it) },
+            describeFolder = ::folderName,
+            release = { uri -> runCatching { context.contentResolver.releasePersistableUriPermission(uri, AutoBackup.TREE_FLAGS) } },
+        )
+    }
+
+    /** "Sync/SlopBuddy" for a folder on the phone's storage, else the folder's own name. */
+    private fun folderName(tree: Uri): String? = runCatching {
+        val id = DocumentsContract.getTreeDocumentId(tree)
+        id.substringAfter(':', id).ifEmpty { null }
+    }.getOrNull()
+
+    /** Asks for your fingerprint or screen lock before keys leave in a backup; tests replace it. */
+    var confirmIdentity: suspend (Activity, String, String) -> Boolean = ::confirmIdentity
 
     /** Whether any SlopBuddy screen is visible; nothing is notified while it is (decision 28). */
     val foreground = MutableStateFlow(false)

@@ -13,11 +13,9 @@ import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalChoice
 import com.xblackbytesx.slopbuddy.protocol.hermes.ModelOptions
 import com.xblackbytesx.slopbuddy.protocol.hermes.RunModel
 import android.net.Uri
-import com.xblackbytesx.slopbuddy.protocol.hermes.RunImage
+import com.xblackbytesx.slopbuddy.share.Attachments
 import com.xblackbytesx.slopbuddy.share.Photo
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -54,10 +52,9 @@ class SessionViewModel(
     private val sessionId = MutableStateFlow(initialSessionId)
 
     /** Photos waiting in the message box (decision 37), and how many are still being prepared. */
-    private val _photos = MutableStateFlow<List<Photo>>(emptyList())
-    val photos: StateFlow<List<Photo>> = _photos.asStateFlow()
-    private val _preparing = MutableStateFlow(0)
-    val preparing: StateFlow<Int> = _preparing.asStateFlow()
+    private val attachments = Attachments(viewModelScope, graph::photoPrep) { msg -> _ui.update { it.copy(error = msg) } }
+    val photos: StateFlow<List<Photo>> = attachments.photos
+    val preparing: StateFlow<Int> = attachments.preparing
 
     /** A share's text for the message box, once (decision 36); the screen clears it after use. */
     private val _draftText = MutableStateFlow<String?>(null)
@@ -82,7 +79,7 @@ class SessionViewModel(
 
     init {
         draftId?.let(graph.drafts::take)?.let { draft ->
-            _photos.value = draft.photos
+            attachments.addReady(draft.photos)
             _draftText.value = draft.text.ifBlank { null }
         }
         if (initialSessionId != null) {
@@ -137,28 +134,9 @@ class SessionViewModel(
     fun draftShown() { _draftText.value = null }
 
     /** Adds picked photos, up to Hermes's ten per message; each is shrunk and stripped first. */
-    fun addPhotos(uris: List<Uri>) {
-        val room = RunImage.MAX_PER_MESSAGE - _photos.value.size - _preparing.value
-        val take = uris.take(room.coerceAtLeast(0))
-        if (uris.size > take.size) _ui.update { it.copy(error = "Up to ${RunImage.MAX_PER_MESSAGE} photos per message.") }
-        if (take.isEmpty()) return
-        _preparing.update { it + take.size }
-        viewModelScope.launch {
-            val prep = graph.photoPrep()
-            var failed = 0
-            for (uri in take) {
-                val photo = withContext(Dispatchers.IO) { prep.prepare(uri) }
-                if (photo != null) _photos.update { it + photo } else failed++
-                _preparing.update { it - 1 }
-            }
-            if (failed > 0) _ui.update { it.copy(error = if (failed == 1) "That photo couldn't be read." else "$failed photos couldn't be read.") }
-        }
-    }
+    fun addPhotos(uris: List<Uri>) = attachments.add(uris)
 
-    fun removePhoto(photo: Photo) {
-        _photos.update { it - photo }
-        viewModelScope.launch(Dispatchers.IO) { photo.file.delete() }
-    }
+    fun removePhoto(photo: Photo) = attachments.remove(photo)
 
     /**
      * Sends what is in the message box. While the agent works, text is added
@@ -167,9 +145,8 @@ class SessionViewModel(
     fun send(text: String) {
         val trimmed = text.trim()
         val running = live.value?.takeIf { it.isActive && it.runId != null }
-        val photos = if (running != null) emptyList() else _photos.value
-        if (trimmed.isEmpty() && photos.isEmpty()) return
-        if (photos.isNotEmpty()) _photos.value = emptyList()
+        if (trimmed.isEmpty() && (running != null || attachments.photos.value.isEmpty())) return
+        val photos = if (running != null) emptyList() else attachments.takeAll()
         viewModelScope.launch {
             try {
                 if (running != null) {
@@ -183,7 +160,7 @@ class SessionViewModel(
                 }
             } catch (e: Exception) {
                 // Not sent: the photos go back into the box to try again.
-                if (photos.isNotEmpty()) _photos.update { photos + it }
+                attachments.restore(photos)
                 _ui.update { it.copy(error = describe(e)) }
             } finally {
                 _ui.update { it.copy(sending = null, sendingPhotos = emptyList()) }

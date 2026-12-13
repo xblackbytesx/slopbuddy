@@ -22,8 +22,10 @@ servers you point it at.
 | `app/.../agents/` | `AgentHub` (owns live runs), `Turns` (transcript shape and the live-turn reducer). |
 | `app/.../chats/` | `ChatHub` (owns answers being written, titles). |
 | `app/.../notify/` | `NotifyRules` (pure), `NotifyWatcher`, `Notifier`, `WorkService`, `ApprovalReceiver`. |
-| `app/.../data/` | `AgentStore` (agents.json), `ServerStore` (chat-servers.json), `chat/` (Room `ChatDb`, `ChatStore`), `Prefs`, `LocalNetwork`. |
-| `app/.../security/` | `SecretBox` (Keystore AES-GCM). |
+| `app/.../data/` | `AgentStore` (agents.json), `ServerStore` (chat-servers.json), `chat/` (Room `ChatDb`, `ChatStore`, `PhotoWindow`), `Prefs`, `LocalNetwork`. |
+| `app/.../share/` | Share drafts (`DraftStore`, `ShareIntents`), photo preparation (`PhotoPrep`), message-box photos (`Attachments`). |
+| `app/.../backup/` | Encrypted backups: file format (`BackupCrypto`), `Backups` (write, preview, restore), `AutoBackup` (daily to a folder), `Passphrase`. |
+| `app/.../security/` | `SecretBox` (Keystore AES-GCM), `confirmIdentity` (Android's own fingerprint or screen-lock prompt). |
 | `app/.../ui/` | Root and navigation, theme, home with the space switch, agents, chats, markdown, settings. |
 | `baselineprofile/` | Baseline Profile generator (startup, space switch, session list). |
 | `docker/`, `Makefile` | The only supported build (decision 5). |
@@ -82,7 +84,9 @@ servers you point it at.
    exclude everything, so neither cloud backup nor device transfer copies
    it. If the Keystore key is gone the agent asks for its key again;
    nothing falls back to plaintext. `toString` of every type holding a key
-   hides it.
+   hides it. Amended 2026-12-13 (decision 39): keys leave the phone only
+   inside a backup you make, encrypted under your passphrase, after your
+   fingerprint or screen lock.
 
 9. **Address policy (2026-12-11).** `https://` always works. Plain
    `http://` only to local or VPN addresses: RFC 1918, loopback,
@@ -192,7 +196,8 @@ servers you point it at.
     titles and message text with `\` escaping, so `%` and `_` are
     literal; no FTS until it is needed. Schemas are exported to
     `app/schemas/`; a version bump needs a written migration, never a
-    destructive fallback.
+    destructive fallback. Amended 2026-12-13: still no automatic Android
+    backup; the only way chats leave is an encrypted backup you make (39).
 
 22. **The chat hub owns answers (2026-12-11).** `ChatHub` writes every
     answer for the whole process, like `AgentHub` (15), so leaving a chat
@@ -376,8 +381,8 @@ servers you point it at.
     `onNewIntent`; notification taps still go app-wide). The screen shows
     what was shared, then per agent "New session" and its 5 latest visible
     sessions (a server that fails says so; a new session still works),
-    then "New chat" and the 5 latest chats. Chats are offered only for a
-    share without photos: chat history keeps no images. Picking replaces
+    then "New chat" and the 5 latest chats. (Chats were offered only for a
+    share without photos until decision 38 gave chats photos.) Picking replaces
     "Send to…" with the agent page and the session (or the chat), and the
     draft fills that message box once (`DraftStore.take`). Nothing is ever
     sent by itself: a share comes from another app and you read it before
@@ -401,7 +406,92 @@ servers you point it at.
     photo and its history only has `[Image attached at: <path>]` notes,
     so a saved turn shows a "Photo" chip (its server path never), and a
     photo sent without words matches its saved copy, to which Hermes adds
-    "What do you see in this image?". Chats stay text only for now.
+    "What do you see in this image?". Chats got photos in decision 38.
+
+38. **Photos in chats (2026-12-13).** Owner request, chosen over a server
+    of any kind (40). The chat message box gets the same attach button and
+    photo preparation as decision 37 (`Attachments`, shared with the
+    session screen). A chat server keeps nothing, so the phone keeps the
+    photos: moved out of the cache on send into
+    `noBackupFilesDir/chat-photos/<chat id>/`, with rows in the new
+    `message_photos` table (schema 2, written migration 1 to 2, tested
+    against the exported version 1 schema; a migration that leaves the
+    index out fails the test). Every request carries the whole
+    conversation, so sending every photo every time would fill the model's
+    context and slow each answer: `PhotoWindow` sends a photo with the
+    message it came in and your next 2, then puts
+    `[The user sent a photo here earlier; it is no longer attached]` in
+    its place. The model keeps what it said about the photo in its own
+    answers, and the note lets it ask for the photo instead of guessing.
+    The same rule drives the screen: a photo outside the window is dimmed
+    and labeled "No longer sent", the newest such photo says why, and a
+    tap offers "Send again", which puts a copy in the message box. Title
+    requests (26) never carry images, only "[photo]". A message of photos
+    alone starts a chat titled "Photo". Editing your last message (27)
+    changes the words only; its photos stay. Deleting a chat deletes its
+    folder, and a sweep at start removes files no row knows. Whether a
+    model can read images is not guessed (20): a model that can't fails
+    the answer with the server's own error, and "Answer again" can switch
+    models. `ChatMessage` sends `content` as text and `image_url` parts
+    only when it has photos; otherwise the plain string, as before.
+
+39. **Encrypted backups and restore (2026-12-13).** Owner request: move
+    to a new phone without a server, restore connections, chats or both.
+    *Contents:* "Connections and settings" (agents and chat servers with
+    their keys, models picked per session, theme and true black) and
+    "Chats" (every chat with messages, thinking and photos). Hermes
+    sessions are not included: they live on the Hermes server. *Format*
+    (`BackupCrypto`, version 1): the passphrase becomes a 32-byte master
+    key with Argon2id (64 MiB, 3 passes, 1 lane, random 16-byte salt;
+    Bouncy Castle 1.86, its lightweight API only, never as a provider);
+    each file gets its own AES-256 key by HKDF-SHA256 with a random
+    16-byte file salt; content is AES-256-GCM in 64 KiB chunks whose nonce
+    is a counter and a last-chunk flag (the STREAM construction), with the
+    51-byte header as associated data of every chunk. A cut, reordered,
+    extended or altered file fails to open. The header is the only plain
+    part and holds no counts. Inside is a zip: `manifest.json` first (the
+    preview reads only that), `config.json`, `chats.json` (JSON, so an
+    older backup restores into a newer app) and `photos/<chat>/<name>`
+    (names checked: no paths). Readers refuse header settings SlopBuddy
+    never writes, so a crafted file can't demand gigabytes. Weighed with
+    the owner: age through kage (too young), PBKDF2 (cheap for GPUs),
+    Tink (two libraries, Google's); only SlopBuddy reads this format.
+    *Making one:* tick what to include; with connections, Android's own
+    fingerprint or screen-lock prompt first (`confirmIdentity`), so
+    someone holding the unlocked phone can't export keys in two taps;
+    a passphrase of at least 12 characters, or "Suggest one": 6 words from
+    the bundled EFF large wordlist with `SecureRandom` (about 77 bits);
+    then Android's save dialog (no permission). SlopBuddy never stores the
+    passphrase and says so. *Restoring:* pick the file, enter the
+    passphrase, see what it holds (date, app version, counts), tick
+    connections, chats or both. The whole file is read and checked before
+    anything changes; photos wait in the cache and JSON in memory until
+    the last chunk authenticates. Nothing is deleted: connections with the
+    same id are replaced (keys sealed again under this phone's Keystore,
+    cached clients dropped), others stay; a chat missing here is added and
+    one in both keeps the copy updated last. *Automatic backups:* a
+    folder you pick (Android's folder picker, persisted grant), for
+    example one Syncthing or Nextcloud syncs. The passphrase is turned
+    into the master key once and kept sealed in the Keystore
+    (`auto-backup.json` in no-backup storage, bound to "auto-backup",
+    usable only while unlocked). A backup of everything runs when you
+    leave SlopBuddy and the last is a day old: no alarms, no wake-ups
+    (28). Files are written as `.partial` and renamed when complete, so a
+    sync tool never copies half a file; the newest 7 are kept. A new phone
+    needs one file and the passphrase.
+
+40. **No SlopBuddy server; Converge stays a proxy (2026-12-13).** Chosen
+    with the owner after weighing storage in Converge, a SlopBuddy sync
+    server and phone-only storage. State lives where it is made: llama-swap
+    and Converge keep none (Converge stores no conversation content or
+    files), Hermes keeps agent sessions on its server, and chats stay on
+    the phone. A conversation that must follow you everywhere is an agent
+    session; anything else leaves the phone only as an encrypted file in
+    storage you choose (39). A server would not lift the photo window
+    (38): that limit is about the model's context, not storage. Revisit
+    only if chats are really used daily on two or more devices, and then
+    as end-to-end encrypted blob sync (the server stores ciphertext and
+    nothing else), never as a chat server.
 
 ## Security model
 
@@ -424,6 +514,9 @@ sessions, and the actions your agent can take on your behalf.
 | Approving from a notification on a stolen phone, or a stale one | Unlock required; once/deny only; only the exact waiting request (29). |
 | A tap deleting a scheduled job by accident | Delete needs a confirm that offers pausing instead (34). |
 | Shared content sent without you seeing it | A share only fills a message box; you press Send (36). |
+| Someone with your unlocked phone exporting keys | A backup with connections needs your fingerprint or screen lock first (39). |
+| A backup file found or leaked | Argon2id and AES-256-GCM under your passphrase; SlopBuddy never stores it; the header holds no content or counts (39). |
+| A crafted or damaged backup | Header settings bounded, photo names checked, the whole file authenticated before anything changes, nothing deleted (39). |
 | Photo location or camera details leaking to the server | Every photo is saved again from pixels, which drops all metadata; picked through the photo picker, so the app sees no other photos (37). |
 | A removed chat server's key lingering | Key erased and client dropped; every request checks the server still exists (20). |
 
@@ -479,6 +572,10 @@ certificate pinning per agent.
   `choices[].delta.content`, `reasoning_content` or `reasoning`,
   `finish_reason`, a final chunk with `usage`. An `error` object in a
   chunk ends the answer as failed.
+- Photos (38): a user message's `content` becomes
+  `[{"type":"text","text":...},{"type":"image_url","image_url":{"url":"data:image/jpeg;base64,..."}}]`,
+  the common OpenAI vision shape; a model that can't read images answers
+  with an error.
 - Converge waits up to 600 s for the first byte and 120 s between chunks;
   the streaming client reads for up to 10 minutes and has no call timeout.
 
@@ -495,7 +592,13 @@ make release       # signed release APK (make keystore once)
 screenshot doubles as the end-to-end test of connect, start a run, stream,
 and get asked. The Chats pictures run against `FakeConverge` (personas,
 reasoning, usage, a title); `ChatHubTest` covers saving, stop, failure,
-regenerate, edit, titles and search against it with an in-memory Room. README pictures are copies of these in `docs/screenshots/`.
+regenerate, edit, titles, search and the photo window against it with an
+in-memory Room; `ChatDbMigrationTest` builds a version 1 database from
+its exported schema and opens it with the current code. `BackupTest`
+covers the file format (chunk edges, wrong passphrase, every kind of
+tampering), restoring each section separately and together, merge rules,
+resealed keys and automatic backups. README pictures are copies of these
+in `docs/screenshots/`.
 
 ## Milestones
 
@@ -518,9 +621,13 @@ regenerate, edit, titles and search against it with an in-memory Room. README pi
   session (33) and scheduled jobs (34).
 - **M3.6: Share and photos, built 2026-12-13, device-untested.** Share
   to SlopBuddy (36) and photos to the agent (37).
+- **M3.7: Photos in chats and backups, built 2026-12-13, device-untested.**
+  Photos in chats (38), encrypted backups with restore per section and
+  daily backups to a folder (39), the no-server boundary (40).
 - **Later.** Native Anthropic Messages API; an Odysseus adapter
   (FastAPI `/api`, `ody_` scoped tokens); app lock and FLAG_SECURE
   option; per-agent certificate pinning; files from the agent (parked
 2026-12-13: Hermes's API serves none, a read-only file server per
-deployment was weighed); photos in chats; tablet layout;
+deployment was weighed); a small documented decrypt script for backups
+on a laptop; tablet layout;
   subagent events; F-Droid.

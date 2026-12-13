@@ -43,6 +43,8 @@ import com.xblackbytesx.slopbuddy.data.Agent
 import com.xblackbytesx.slopbuddy.data.ChatServer
 import com.xblackbytesx.slopbuddy.data.ServerKind
 import com.xblackbytesx.slopbuddy.ui.AddServerKey
+import com.xblackbytesx.slopbuddy.ui.BackupKey
+import com.xblackbytesx.slopbuddy.ui.RestoreKey
 import com.xblackbytesx.slopbuddy.ui.LocalNav
 import com.xblackbytesx.slopbuddy.ui.chats.ModelPortrait
 import com.xblackbytesx.slopbuddy.ui.agents.hostOf
@@ -184,12 +186,26 @@ fun SettingsScreen(graph: AppGraph) {
                 TextButton(onClick = { openNotificationSettings(context) }) { Text(if (allowed) "Choose what you hear" else "Turn on in Android settings") }
             }
 
+            Section("Backups") {
+                val auto by graph.autoBackup.state.collectAsStateWithLifecycle()
+                Text(
+                    if (auto.on) "Automatic backups go to ${auto.folder ?: "your folder"} once a day." + (auto.problem?.let { " $it" } ?: "")
+                    else "Your connections and chats live only on this phone. An encrypted backup takes them to a new one.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (auto.problem != null) p.attention else p.inkMuted,
+                )
+                Row {
+                    TextButton(onClick = { nav.go(BackupKey) }) { Text("Back up") }
+                    TextButton(onClick = { nav.go(RestoreKey) }) { Text("Restore") }
+                }
+            }
+
             Section("Privacy") {
                 Text(
                     "SlopBuddy talks only to the servers you add. No analytics, no crash reports, no Google services. " +
                         "Keys are encrypted with this phone's hardware keystore, open only while the phone is unlocked, " +
-                        "and are left out of backups and device transfers. Chat history lives only on this phone, " +
-                        "protected by its own encryption, and is never backed up.",
+                        "and are left out of Android's backups and device transfers. Chat history lives only on this phone, " +
+                        "protected by its own encryption. The only way either leaves is a backup you make, encrypted with your passphrase.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = p.inkMuted,
                 )
@@ -206,7 +222,9 @@ fun SettingsScreen(graph: AppGraph) {
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Free software under the GNU AGPL 3.0 or later. Figtree and Fraunces are under the SIL Open Font License.",
+                    "Free software under the GNU AGPL 3.0 or later. Figtree and Fraunces are under the SIL Open Font License. " +
+                        "Backups use Bouncy Castle (MIT license); suggested passphrases come from the EFF large wordlist " +
+                        "by the Electronic Frontier Foundation (CC BY 3.0).",
                     style = MaterialTheme.typography.bodySmall,
                     color = p.inkMuted,
                 )

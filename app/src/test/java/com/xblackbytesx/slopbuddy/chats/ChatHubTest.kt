@@ -1,5 +1,6 @@
 package com.xblackbytesx.slopbuddy.chats
 
+import com.xblackbytesx.slopbuddy.share.Photo
 import androidx.room.Room
 import com.xblackbytesx.slopbuddy.FakeCodec
 import com.xblackbytesx.slopbuddy.FakeConverge
@@ -57,7 +58,7 @@ class ChatHubTest {
         server.start()
         dir = Files.createTempDirectory("chats").toFile()
         db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), ChatDb::class.java).build()
-        store = ChatStore(db)
+        store = ChatStore(db, File(dir, "chat-photos"))
         servers = ServerStore(dir) { plain, aad -> FakeCodec.seal(plain.encodeToByteArray(), aad) }
         servers.load()
         serverId = servers.add("Converge", ServerKind.CONVERGE, server.url("/v1").toString(), "converge-key").id
@@ -206,5 +207,57 @@ class ChatHubTest {
         assertNull(store.chatNow(id))
         assertTrue(db.dao().messagesNow(id).isEmpty())
         assertNotNull(servers.find(serverId))
+    }
+
+    private fun photo(name: String): Photo {
+        val f = File(dir, "cache/$name.jpg").apply { parentFile!!.mkdirs(); writeBytes(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 1, 2, 3)) }
+        return Photo(f.path, "image/jpeg", 640, 480)
+    }
+
+    /** Decision 38: a photo goes with its message and your next two, then a note takes its place. */
+    @Test fun photosGoWithTheirMessageAndTheNextTwoThenANote() = runBlocking {
+        val id = hub.start(choice(), "Which plant is this?", listOf(photo("leaf")))
+        finished(id)
+        val kept = db.dao().photosNow(id).single()
+        assertTrue("moved out of the cache into the chat's folder", store.fileOf(kept).isFile && !File(dir, "cache/leaf.jpg").exists())
+        assertEquals("$id/leaf.jpg", kept.file)
+        // The title is asked for after the first answer, while the chat has one message of yours (decision 26).
+        eventually("named") { store.chatNow(id)!!.titleFinal }
+        for (q in listOf("How often to water it?", "And light?", "Thanks! Anything else?")) {
+            // send() marks the new answer as being written before it returns, so this waits for the new one.
+            assertTrue(hub.send(id, q))
+            finished(id)
+        }
+        val bodies = streamed()
+        assertEquals(4, bodies.size)
+        bodies.take(3).forEachIndexed { i, b -> assertTrue("request ${i + 1} carries the photo", "data:image/jpeg;base64," in b && "\"image_url\"" in b) }
+        assertFalse("the fourth no longer does", "data:image" in bodies[3])
+        assertTrue(bodies[3], "no longer attached" in bodies[3] && "Which plant is this?" in bodies[3])
+
+        val title = converge.requests.first { "\"stream\":false" in it }
+        assertFalse("titles never get photos", "data:image" in title)
+        assertTrue(title, "[photo]" in title)
+    }
+
+    @Test fun aPhotoAloneStartsAChatTitledPhoto() = runBlocking {
+        val id = hub.start(choice(), "  ", listOf(photo("a")))
+        assertEquals("Photo", store.chatNow(id)!!.title)
+        finished(id)
+        val body = streamed().single()
+        assertTrue(body, "\"image_url\"" in body && "\"type\":\"text\"" !in body)
+    }
+
+    @Test fun photoFilesGoWithTheirChatAndStraysAreSwept() = runBlocking {
+        val id = hub.start(choice(), "Look", listOf(photo("b"), photo("c")))
+        finished(id)
+        val chatDir = File(dir, "chat-photos/$id")
+        assertEquals(2, chatDir.list()!!.size)
+        val stray = File(chatDir, "stray.jpg").apply { writeBytes(byteArrayOf(1)) }
+        store.sweep()
+        assertFalse("a file no message knows is swept", stray.exists())
+        assertEquals(2, chatDir.list()!!.size)
+        hub.delete(id)
+        assertFalse(chatDir.exists())
+        assertTrue(db.dao().photoFiles().isEmpty())
     }
 }

@@ -1,7 +1,24 @@
 package com.xblackbytesx.slopbuddy.protocol.openai
 
+import com.xblackbytesx.slopbuddy.protocol.hermes.RunImage
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 
 /** `GET /v1/models`. */
 @Serializable
@@ -26,13 +43,51 @@ data class ModelEntry(
 @Serializable
 data class ConvergeInfo(val kind: String? = null, val title: String? = null, val description: String? = null)
 
-/** A message as the chat completions API takes it. */
-@Serializable
-data class ChatMessage(val role: String, val content: String) {
+/**
+ * A message as the chat completions API takes it. With [images] (SlopBuddy
+ * decision 38) `content` becomes parts: the text (left out when blank),
+ * then one `image_url` part per photo as a data URL. Without, it is the
+ * plain string every server understands.
+ */
+@Serializable(with = ChatMessageSerializer::class)
+data class ChatMessage(val role: String, val content: String, val images: List<RunImage> = emptyList()) {
     companion object {
         const val USER = "user"
         const val ASSISTANT = "assistant"
         const val SYSTEM = "system"
+    }
+}
+
+/** Writes [ChatMessage] in the shape above; messages are only ever sent, never read back. */
+object ChatMessageSerializer : KSerializer<ChatMessage> {
+    override val descriptor: SerialDescriptor = JsonObject.serializer().descriptor
+
+    override fun serialize(encoder: Encoder, value: ChatMessage) {
+        val json = encoder as? JsonEncoder ?: throw SerializationException("ChatMessage is JSON only")
+        json.encodeJsonElement(
+            buildJsonObject {
+                put("role", value.role)
+                if (value.images.isEmpty()) {
+                    put("content", value.content)
+                } else {
+                    putJsonArray("content") {
+                        if (value.content.isNotBlank()) addJsonObject { put("type", "text"); put("text", value.content) }
+                        for (image in value.images) {
+                            addJsonObject {
+                                put("type", "image_url")
+                                putJsonObject("image_url") { put("url", image.dataUrl()) }
+                            }
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    override fun deserialize(decoder: Decoder): ChatMessage {
+        val json = decoder as? JsonDecoder ?: throw SerializationException("ChatMessage is JSON only")
+        val o = json.decodeJsonElement().jsonObject
+        return ChatMessage(o["role"]?.jsonPrimitive?.content.orEmpty(), (o["content"] as? JsonPrimitive)?.content.orEmpty())
     }
 }
 

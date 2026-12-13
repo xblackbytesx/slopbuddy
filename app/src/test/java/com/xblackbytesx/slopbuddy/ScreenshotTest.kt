@@ -1,5 +1,25 @@
 package com.xblackbytesx.slopbuddy
 
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.hasClickAction
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.ui.test.performTextClearance
+import androidx.core.app.ActivityOptionsCompat
+import com.xblackbytesx.slopbuddy.ui.BackupKey
+import com.xblackbytesx.slopbuddy.ui.SettingsKey
+import com.xblackbytesx.slopbuddy.share.Photo
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -91,10 +111,33 @@ class ScreenshotTest {
         graph.agents.add("Household", "https://hermes-partner-api.example.org", null, "other")
     }
 
-    private fun show(theme: ThemeMode = ThemeMode.LIGHT, trueBlack: Boolean = false, start: List<NavKey> = listOf(HomeKey)) {
+    private fun show(
+        theme: ThemeMode = ThemeMode.LIGHT,
+        trueBlack: Boolean = false,
+        start: List<NavKey> = listOf(HomeKey),
+        picks: ((ActivityResultContract<*, *>) -> Any?)? = null,
+    ) {
         graph.prefs.setTheme(theme)
         graph.prefs.setTrueBlack(trueBlack)
-        rule.setContent { SlopBuddyTheme(theme, trueBlack) { SlopBuddyRoot(graph, start) } }
+        rule.setContent {
+            if (picks == null) {
+                SlopBuddyTheme(theme, trueBlack) { SlopBuddyRoot(graph, start) }
+            } else {
+                // Android's file pickers can't run here: answer them with real files instead.
+                val owner = remember {
+                    object : ActivityResultRegistryOwner {
+                        override val activityResultRegistry = object : ActivityResultRegistry() {
+                            override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) {
+                                dispatchResult(requestCode, picks(contract))
+                            }
+                        }
+                    }
+                }
+                CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+                    SlopBuddyTheme(theme, trueBlack) { SlopBuddyRoot(graph, start) }
+                }
+            }
+        }
     }
 
     private fun shot(name: String) {
@@ -312,7 +355,7 @@ class ScreenshotTest {
         // The same windows FakeConverge reports for these models.
         val windows = mapOf("sous-chef" to 32768, "local/qwen3-30b-a3b" to 40960, "trip-planner" to 131072)
         earlier.forEachIndexed { i, (meta, answer) ->
-            val store = ChatStore(graph.chatDb, clock = { now - (i + 1) * day })
+            val store = ChatStore(graph.chatDb, graph.chats.photoDir, clock = { now - (i + 1) * day })
             val window = windows.getValue(meta.first)
             val chat = store.create(id, meta.first, meta.second, window, meta.third)
             store.saveAnswer(chat, answer, null, meta.first, MessageRow.DONE, null, 4000, window)
@@ -347,6 +390,101 @@ class ScreenshotTest {
         rule.onNodeWithText("Korenmarkt", substring = true).assertIsDisplayed()
         shot("chat")
         assertTrue("include_usage", converge.requests.first().contains("\"include_usage\":true"))
+    }
+
+    private fun picture(name: String, color: Int): Photo {
+        val f = File(graph.drafts.photoDir, "$name.jpg").apply { parentFile!!.mkdirs() }
+        val bitmap = Bitmap.createBitmap(1200, 900, Bitmap.Config.ARGB_8888)
+        Canvas(bitmap).apply {
+            drawColor(Color.rgb(232, 228, 216))
+            drawCircle(600f, 450f, 330f, Paint().apply { this.color = color })
+        }
+        f.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 88, it) }
+        return Photo(f.path, "image/jpeg", 1200, 900)
+    }
+
+    /** Decision 38: a chat keeps its photos; an older one is no longer sent and can be sent again. */
+    @Test fun chatWithPhotos() {
+        val serverId = addConverge()
+        val chat = runBlocking {
+            val store = graph.chats
+            val id = store.create(serverId, "trip-planner", "Trip planner", 131072, "Is this leaf too yellow?", listOf(picture("leaf", Color.rgb(170, 160, 60))))
+            store.saveAnswer(id, "A little: the yellow edges usually mean too much water.", null, "trip-planner", MessageRow.DONE, null, 3000, 131072)
+            store.addYours(id, "How often should I water it then?")
+            store.saveAnswer(id, "Once the top two centimeters of soil are dry, about weekly.", null, "trip-planner", MessageRow.DONE, null, 3200, 131072)
+            store.addYours(id, "And how much light?")
+            store.saveAnswer(id, "Bright, indirect light. Keep it out of the afternoon sun.", null, "trip-planner", MessageRow.DONE, null, 3400, 131072)
+            store.addYours(id, "Is this pot big enough?", listOf(picture("pot", Color.rgb(176, 98, 64))))
+            store.saveAnswer(id, "It is snug; repot in spring into one size up.", null, "trip-planner", MessageRow.DONE, null, 3600, 131072)
+            id
+        }
+        show()
+        rule.onNodeWithText("Chats").performClick()
+        waitForText("Is this leaf too yellow?")
+        rule.onAllNodesWithText("Is this leaf too yellow?")[0].performClick()
+        waitForText("repot in spring")
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("No longer sent"))
+        rule.waitForIdle()
+        shot("chat-photos")
+
+        val sendAgain = SemanticsMatcher("click label Send again") { it.config.getOrNull(SemanticsActions.OnClick)?.label == "Send again" }
+        rule.onAllNodes(sendAgain)[0].performClick()
+        waitForText("Send this photo again?")
+        rule.onNodeWithText("Add to message").performClick()
+        waitForApp(what = "the copy in the message box") { rule.onAllNodesWithContentDescription("Remove photo").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNode(hasSetTextAction()).performTextInput("Here it is again, a week later.")
+        rule.onNodeWithContentDescription("Send").performClick()
+        waitForApp(what = "the chat request") { converge.requests.any { "a week later" in it } }
+        val body = converge.requests.last { "a week later" in it }
+        assertTrue("the photo sent again goes along", "data:image/jpeg;base64," in body)
+        assertTrue("its first copy is still a note", "no longer attached" in body)
+        assertEquals(3, runBlocking { graph.chatDb.dao().photosNow(chat) }.size)
+    }
+
+    /** Decision 39: a backup made on the Backups screen opens and restores on the Restore screen. */
+    @Test fun backupAndRestore() {
+        addAgents()
+        addConverge()
+        graph.confirmIdentity = { _, _, _ -> true }
+        val file = File(RuntimeEnvironment.getApplication().cacheDir, "slopbuddy-test.slopbak")
+        show(start = listOf(HomeKey, SettingsKey, BackupKey), picks = { contract ->
+            when (contract) {
+                is ActivityResultContracts.CreateDocument -> Uri.fromFile(file)
+                is ActivityResultContracts.OpenDocument -> Uri.fromFile(file)
+                else -> null
+            }
+        })
+        waitForText("Back up now")
+        rule.onNodeWithText("Suggest one").performClick()
+        rule.onNodeWithContentDescription("Show passphrase").performClick()
+        waitForText("Strong.")
+        rule.waitForIdle()
+        shot("backup")
+
+        val field = rule.onNode(hasSetTextAction() and hasText("Passphrase", substring = true))
+        field.performTextClearance()
+        field.performTextInput("pothos on the windowsill")
+        rule.onNodeWithText("Choose where to save…").performClick()
+        waitForApp(timeout = 30_000, what = "the backup to be saved") { rule.onAllNodesWithText("Saved.", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        waitForText("2 agents, 1 chat server")
+        assertTrue("written, encrypted", file.length() > 100 && !String(file.readBytes(), Charsets.ISO_8859_1).contains("test-key"))
+
+        rule.onNodeWithContentDescription("Back").performClick()
+        waitForText("Restore")
+        rule.onNode(hasText("Restore") and hasClickAction()).performScrollTo().performClick()
+        waitForText("Choose a backup file…")
+        rule.onNodeWithText("Choose a backup file…").performClick()
+        waitForApp(what = "the picked file") { rule.onAllNodesWithText("slopbuddy-test.slopbak").fetchSemanticsNodes().isNotEmpty() }
+        rule.onNode(hasSetTextAction()).performTextInput("pothos on the windowsill")
+        rule.onNodeWithText("Open").performClick()
+        waitForApp(timeout = 30_000, what = "the backup to open") { rule.onAllNodesWithText("What to restore").fetchSemanticsNodes().isNotEmpty() }
+        rule.waitForIdle()
+        shot("restore")
+
+        rule.onNodeWithText("Chats").performClick()
+        rule.onNode(hasText("Restore") and hasClickAction()).performScrollTo().performClick()
+        waitForApp(timeout = 30_000, what = "the restore") { rule.onAllNodesWithText("Restored").fetchSemanticsNodes().isNotEmpty() }
+        waitForText("keys included")
     }
 
     @Test fun chatDark() {

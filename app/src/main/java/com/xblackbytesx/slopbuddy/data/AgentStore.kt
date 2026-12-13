@@ -71,6 +71,17 @@ class AgentStore(private val dir: File, private val seal: (plain: String, aad: S
         agent
     }
 
+    /**
+     * Puts agents back from a backup (decision 39): each key is sealed again
+     * under this phone's Keystore, bound to its agent id. Same id replaces;
+     * agents not in the backup stay.
+     */
+    suspend fun restore(items: List<Pair<Agent, String>>) = mutex.withLock {
+        val sealed = items.map { (a, key) -> a.copy(sealedKey = Base64.getEncoder().encodeToString(seal(key, a.id))) }
+        val ids = sealed.map { it.id }.toSet()
+        write(_agents.value.orEmpty().filterNot { it.id in ids } + sealed)
+    }
+
     suspend fun rename(id: String, name: String) = mutex.withLock {
         write(_agents.value.orEmpty().map { if (it.id == id) it.copy(name = name) else it })
     }

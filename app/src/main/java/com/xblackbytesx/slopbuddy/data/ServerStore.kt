@@ -78,6 +78,13 @@ class ServerStore(private val dir: File, private val seal: (plain: String, aad: 
         server
     }
 
+    /** As [AgentStore.restore]: keys sealed again on this phone; same id replaces. */
+    suspend fun restore(items: List<Pair<ChatServer, String?>>) = mutex.withLock {
+        val sealed = items.map { (s, key) -> s.copy(sealedKey = key?.let { Base64.getEncoder().encodeToString(seal(it, s.id)) }) }
+        val ids = sealed.map { it.id }.toSet()
+        write(_servers.value.orEmpty().filterNot { it.id in ids } + sealed)
+    }
+
     suspend fun remove(id: String) = mutex.withLock {
         write(_servers.value.orEmpty().filterNot { it.id == id })
     }
