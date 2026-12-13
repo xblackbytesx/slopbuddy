@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 xblackbytesx
 # Creates the release signing key (make keystore): keystore/release.jks,
 # keystore/release.jks.base64 for the RELEASE_KEYSTORE_BASE64 secret, and the
 # git-ignored keystore.properties that signs local `make release` builds.

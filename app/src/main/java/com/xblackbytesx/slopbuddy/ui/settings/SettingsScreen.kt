@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 xblackbytesx
+
 package com.xblackbytesx.slopbuddy.ui.settings
 
 import androidx.compose.foundation.background
@@ -45,6 +48,8 @@ import com.xblackbytesx.slopbuddy.data.ServerKind
 import com.xblackbytesx.slopbuddy.ui.AddServerKey
 import com.xblackbytesx.slopbuddy.ui.BackupKey
 import com.xblackbytesx.slopbuddy.ui.RestoreKey
+import com.xblackbytesx.slopbuddy.Legal
+import com.xblackbytesx.slopbuddy.ui.LicensesKey
 import com.xblackbytesx.slopbuddy.ui.LocalNav
 import com.xblackbytesx.slopbuddy.ui.chats.ModelPortrait
 import com.xblackbytesx.slopbuddy.ui.agents.hostOf
@@ -212,6 +217,7 @@ fun SettingsScreen(graph: AppGraph) {
             }
 
             Section("About") {
+                val context = LocalContext.current
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SirSlopALot(44.dp)
                     Spacer(Modifier.width(12.dp))
@@ -221,13 +227,17 @@ fun SettingsScreen(graph: AppGraph) {
                     }
                 }
                 Spacer(Modifier.height(8.dp))
+                Text(Legal.COPYRIGHT, style = MaterialTheme.typography.bodySmall, color = p.inkMuted)
                 Text(
-                    "Free software under the GNU AGPL 3.0 or later. Figtree and Fraunces are under the SIL Open Font License. " +
-                        "Backups use Bouncy Castle (MIT license); suggested passphrases come from the EFF large wordlist " +
-                        "by the Electronic Frontier Foundation (CC BY 3.0).",
+                    "Free software under the GNU AGPL 3.0 or later, with NO WARRANTY. " +
+                        "Licenses lists everything SlopBuddy is built with.",
                     style = MaterialTheme.typography.bodySmall,
                     color = p.inkMuted,
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { nav.go(LicensesKey) }) { Text("Licenses") }
+                    TextButton(onClick = { openOwnLink(context, Legal.SOURCE_URL) }) { Text("Source code") }
+                }
             }
         }
     }

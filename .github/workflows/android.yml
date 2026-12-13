@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 xblackbytesx
+
 name: Android
 
 # Every push: unit tests and a debug APK as a run artifact. A stable version

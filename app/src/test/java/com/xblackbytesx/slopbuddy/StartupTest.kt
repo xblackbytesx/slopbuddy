@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 xblackbytesx
+
 package com.xblackbytesx.slopbuddy
 
 import android.Manifest
@@ -40,6 +43,14 @@ class StartupTest {
         for (needed in listOf(Manifest.permission.INTERNET, Manifest.permission.ACCESS_NETWORK_STATE)) {
             assertTrue("$needed missing from the manifest", needed in requested)
         }
+    }
+
+    /** Without it the prompt before a backup with keys fails on a phone; tests fake the prompt (39). */
+    @Test fun `the backup identity check may show Android's prompt`() {
+        val app = RuntimeEnvironment.getApplication()
+        val requested = app.packageManager.getPackageInfo(app.packageName, PackageManager.GET_PERMISSIONS)
+            .requestedPermissions.orEmpty().toSet()
+        assertTrue("USE_BIOMETRIC missing from the manifest", Manifest.permission.USE_BIOMETRIC in requested)
     }
 
     @Test fun `notifications and the work service are declared as decision 28 says`() {

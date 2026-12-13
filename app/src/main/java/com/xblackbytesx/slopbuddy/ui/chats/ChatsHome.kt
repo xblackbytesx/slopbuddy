@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 xblackbytesx
+
 @file:OptIn(kotlinx.coroutines.FlowPreview::class)
 
 package com.xblackbytesx.slopbuddy.ui.chats

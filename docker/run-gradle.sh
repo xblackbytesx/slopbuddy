@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 xblackbytesx
 # Runs Gradle in the container (as root) for the given task(s), copies APKs to
 # build-output/, then restores host ownership of everything it created.
 set -uo pipefail

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 xblackbytesx
+
 # SlopBuddy. Everything runs in Docker; no host toolchain needed.
 #
 #   make test              unit tests (protocol + app, Robolectric included)

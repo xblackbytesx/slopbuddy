@@ -110,7 +110,12 @@ servers you point it at.
     first time you send work), `FOREGROUND_SERVICE` and
     `FOREGROUND_SERVICE_SPECIAL_USE` (decision 28). No storage, contacts or
     location: photos come through the photo picker or a share, which grant
-    the chosen items only (37).
+    the chosen items only (37). Decision 39 adds `USE_BIOMETRIC` (amended
+    2026-12-13: it was missing, so the prompt before a backup with keys
+    would fail on a phone; lint found it, tests fake the prompt): a normal
+    permission granted at install that lets the app show Android's own
+    fingerprint or screen-lock prompt and learn only yes or no. It is not
+    an app lock.
 
 11. **Two spaces, told apart without words (2026-12-11).** Agents are
     squircles and warm brass; Chats are circles, pills and cool slate.
@@ -492,6 +497,26 @@ servers you point it at.
     only if chats are really used daily on two or more devices, and then
     as end-to-end encrypted blob sync (the server stores ciphertext and
     nothing else), never as a chat server.
+
+41. **License notices in the app and every file (2026-12-13).** Owner
+    request, to match UpSlop. SlopBuddy is AGPL-3.0-or-later, Copyright
+    (C) 2026 xblackbytesx. Every source file starts with an SPDX line and
+    that copyright line (a test checks the Kotlin files). Settings > About
+    shows the copyright, the license and that there is no warranty, with
+    buttons for the source code (`Legal.SOURCE_URL`) and the Licenses
+    screen. That screen repeats the full notice, opens the complete AGPL
+    text, and lists every third-party component shipped in the APK with
+    its license and any notice it requires: kotlinx.coroutines' NOTICE,
+    Bouncy Castle's MIT text (MIT asks for it in every copy), and the EFF
+    wordlist's CC BY 3.0 credit with a link and what was changed. Texts
+    live in `assets/licenses/`; `AGPL-3.0.txt` is a byte copy of
+    `LICENSE`, guarded by a test. A dependency added to the APK gets an
+    entry in `Legal.components` in the same change, and its license text
+    if it is a new one. Only licenses compatible with AGPL-3.0 may ship
+    (Apache-2.0, MIT, BSD, OFL for fonts, CC BY for data, GPL-3.0, LGPL);
+    anything else is a new decision first. Links SlopBuddy owns open
+    directly (`openOwnLink`); links from models and agents still go
+    through LinkConfirm (18).
 
 ## Security model
 

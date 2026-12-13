@@ -210,5 +210,29 @@ pretend Converge. The sessions and chats in them are made up.
 
 ## License
 
-[AGPL-3.0-or-later](LICENSE). Figtree and Fraunces are under the
-[SIL Open Font License](app/src/main/assets/licenses/).
+SlopBuddy, a calm Android app for the AI agents and models you run yourself.
+Copyright (C) 2026 xblackbytesx
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version. It is distributed WITHOUT ANY WARRANTY. See [LICENSE](LICENSE).
+
+Built on:
+
+- Android Jetpack (Compose, Material 3, Navigation 3, Room, Lifecycle) and
+  Guava (Apache-2.0)
+- Kotlin, kotlinx.coroutines and kotlinx.serialization by JetBrains (Apache-2.0)
+- OkHttp and Okio by Square (Apache-2.0)
+- [Bouncy Castle](https://www.bouncycastle.org) for encrypted backups (MIT)
+- [commonmark-java](https://github.com/commonmark/commonmark-java) (BSD-2-Clause)
+- [Figtree](https://github.com/erikdkennedy/figtree) and
+  [Fraunces](https://github.com/undercasetype/Fraunces) fonts (SIL Open Font
+  License 1.1)
+- The [EFF large wordlist](https://www.eff.org/dice) for suggested backup
+  passphrases, by the Electronic Frontier Foundation
+  ([CC BY 3.0 US](https://creativecommons.org/licenses/by/3.0/us/)); the dice
+  numbers are removed
+
+The app shows these notices and the full license texts under Settings >
+About > Licenses.

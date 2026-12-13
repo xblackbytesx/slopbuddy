@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 xblackbytesx
+
 package com.xblackbytesx.slopbuddy
 
 import androidx.compose.ui.test.performScrollTo
@@ -547,5 +550,18 @@ class ScreenshotTest {
         rule.onNodeWithText("Connect an agent").performClick()
         waitForText("A Hermes agent you run yourself.")
         shot("connect")
+    }
+
+    /** The license notice, every component, and the full AGPL text (decision 41). */
+    @Test fun licenses() {
+        runBlocking { graph.agents.load() }
+        show(start = listOf(HomeKey, SettingsKey))
+        rule.onNode(hasText("Licenses") and hasClickAction()).performScrollTo().performClick()
+        waitForText("Copyright (C) 2026 xblackbytesx")
+        waitForText("WITHOUT ANY WARRANTY")
+        shot("licenses")
+        rule.onNodeWithText("Read the license").performClick()
+        waitForText("GNU AFFERO GENERAL PUBLIC LICENSE")
+        shot("license-agpl")
     }
 }

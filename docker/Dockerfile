@@ -1,4 +1,6 @@
 # syntax=docker/dockerfile:1
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 xblackbytesx
 #
 # Reproducible Android build image for SlopBuddy.
 # JDK 21 + Android SDK (API 37.2) + Gradle 9.8.0.

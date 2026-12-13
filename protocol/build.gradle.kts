@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 xblackbytesx
+
 // The wire: Hermes and OpenAI-compatible clients, SSE, the address policy.
 // Plain Kotlin/JVM with no Android imports, so it is fast to test and can
 // never reach into UI state (decision 6).

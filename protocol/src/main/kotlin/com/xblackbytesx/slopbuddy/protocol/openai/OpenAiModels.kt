@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 xblackbytesx
+
 package com.xblackbytesx.slopbuddy.protocol.openai
 
 import com.xblackbytesx.slopbuddy.protocol.hermes.RunImage

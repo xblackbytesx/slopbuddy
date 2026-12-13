@@ -46,6 +46,10 @@ push.
 - **No monospace outside code.** The app is for people, not terminals.
 - **Motion means something.** No idle animation except an agent at work.
 - **Writing:** American English, plain sentences, no em dashes.
+- **License:** contributions are accepted under the AGPL-3.0-or-later,
+  like the rest of SlopBuddy. New source files start with the two header
+  lines the others have (SPDX identifier and copyright). A new library in
+  the APK goes into `Legal.components` with its license (decision 41).
 - **New decisions** go into AGENTS.md with the date and the reason, in
   the same pull request as the code.
 

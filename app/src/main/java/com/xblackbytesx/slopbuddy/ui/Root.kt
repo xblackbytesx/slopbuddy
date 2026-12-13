@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 xblackbytesx
+
 package com.xblackbytesx.slopbuddy.ui
 
 import android.app.Activity
@@ -36,6 +39,8 @@ import com.xblackbytesx.slopbuddy.ui.agents.SessionScreen
 import com.xblackbytesx.slopbuddy.ui.chats.AddServerScreen
 import com.xblackbytesx.slopbuddy.ui.chats.ChatScreen
 import com.xblackbytesx.slopbuddy.ui.home.HomeScreen
+import com.xblackbytesx.slopbuddy.ui.settings.LicenseTextScreen
+import com.xblackbytesx.slopbuddy.ui.settings.LicensesScreen
 import com.xblackbytesx.slopbuddy.ui.settings.SettingsScreen
 import com.xblackbytesx.slopbuddy.ui.theme.Motion
 import com.xblackbytesx.slopbuddy.ui.theme.Slop
@@ -54,6 +59,8 @@ import kotlinx.serialization.Serializable
 @Serializable data object HomeKey : NavKey
 @Serializable data object AddAgentKey : NavKey
 @Serializable data object SettingsKey : NavKey
+@Serializable data object LicensesKey : NavKey
+@Serializable data class LicenseTextKey(val license: String) : NavKey
 @Serializable data class AgentKey(val agentId: String) : NavKey
 /** [sessionId] null: a new session, created on the first message. */
 @Serializable data class JobsKey(val agentId: String) : NavKey
@@ -124,6 +131,8 @@ fun SlopBuddyRoot(graph: AppGraph, start: List<NavKey> = listOf(HomeKey), opens:
                     entry<HomeKey> { HomeScreen(graph) }
                     entry<AddAgentKey> { AddAgentScreen(graph) }
                     entry<SettingsKey> { SettingsScreen(graph) }
+                    entry<LicensesKey> { LicensesScreen() }
+                    entry<LicenseTextKey> { key -> LicenseTextScreen(key.license) }
                     entry<BackupKey> { BackupScreen(graph) }
                     entry<RestoreKey> { RestoreScreen(graph) }
                     entry<AgentKey> { key -> AgentScreen(graph, key.agentId) }

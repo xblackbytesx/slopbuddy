@@ -15,6 +15,10 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- Android's own fingerprint or screen-lock prompt before a backup carries your
+         keys (decisions 10, 39). A normal permission, granted at install; the app only
+         learns yes or no, never biometric data. -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <application
         android:name=".SlopBuddyApp"

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 xblackbytesx
+
 // Generates app/src/main/generated/baselineProfiles/baseline-prof.txt by
 // driving Ballista on a connected phone: `make baseline-profile`.
 plugins {
