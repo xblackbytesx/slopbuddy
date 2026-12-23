@@ -3,7 +3,6 @@
 
 package com.xblackbytesx.slopbuddy.data
 
-import android.util.AtomicFile
 import java.io.File
 import java.util.Base64
 import java.util.UUID
@@ -11,13 +10,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.json.Json
 
 /**
  * One Hermes agent the person connected (decision 7). The key is stored
@@ -41,32 +38,30 @@ data class Agent(
  * written atomically. Reads happen once at start; every change rewrites
  * the file (a handful of entries).
  */
-class AgentStore(private val dir: File, private val seal: (plain: String, aad: String) -> ByteArray) {
-    private val file = AtomicFile(File(dir, "agents.json"))
+class AgentStore(dir: File, private val seal: (plain: String, aad: String) -> ByteArray) {
+    private val file = JsonFile(File(dir, "agents.json"), ListSerializer(Agent.serializer()))
     private val mutex = Mutex()
     private val _agents = MutableStateFlow<List<Agent>?>(null)
 
     /** null until loaded. */
     val agents: StateFlow<List<Agent>?> = _agents.asStateFlow()
 
-    suspend fun load() = mutex.withLock {
-        if (_agents.value != null) return@withLock
-        _agents.value = withContext(Dispatchers.IO) {
-            runCatching { json.decodeFromString(serializer, file.readFully().decodeToString()) }.getOrDefault(emptyList())
-        }
-    }
+    suspend fun load() { mutex.withLock { loaded() } }
+
+    /** Every change starts from what is on disk, so one made before [load] never drops the rest. */
+    private suspend fun loaded(): List<Agent> = _agents.value ?: file.read().orEmpty().also { _agents.value = it }
 
     fun find(id: String): Agent? = _agents.value?.firstOrNull { it.id == id }
 
     suspend fun add(name: String, baseUrl: String, profile: String?, apiKey: String): Agent = mutex.withLock {
         val id = UUID.randomUUID().toString()
-        val current = _agents.value.orEmpty()
+        val current = loaded()
         val agent = Agent(
             id = id,
             name = name,
             baseUrl = baseUrl,
             profile = profile,
-            sealedKey = Base64.getEncoder().encodeToString(seal(apiKey, id)),
+            sealedKey = sealed(apiKey, id),
             hue = nextHue(current),
             createdAt = System.currentTimeMillis(),
         )
@@ -80,33 +75,27 @@ class AgentStore(private val dir: File, private val seal: (plain: String, aad: S
      * agents not in the backup stay.
      */
     suspend fun restore(items: List<Pair<Agent, String>>) = mutex.withLock {
-        val sealed = items.map { (a, key) -> a.copy(sealedKey = Base64.getEncoder().encodeToString(seal(key, a.id))) }
+        val sealed = items.map { (a, key) -> a.copy(sealedKey = sealed(key, a.id)) }
         val ids = sealed.map { it.id }.toSet()
-        write(_agents.value.orEmpty().filterNot { it.id in ids } + sealed)
+        write(loaded().filterNot { it.id in ids } + sealed)
     }
 
     suspend fun rename(id: String, name: String) = mutex.withLock {
-        write(_agents.value.orEmpty().map { if (it.id == id) it.copy(name = name) else it })
+        write(loaded().map { if (it.id == id) it.copy(name = name) else it })
     }
 
     suspend fun remove(id: String) = mutex.withLock {
-        write(_agents.value.orEmpty().filterNot { it.id == id })
+        write(loaded().filterNot { it.id == id })
     }
 
     private suspend fun write(list: List<Agent>) {
-        withContext(Dispatchers.IO) {
-            dir.mkdirs()
-            val out = file.startWrite()
-            try {
-                out.write(json.encodeToString(serializer, list).encodeToByteArray())
-                file.finishWrite(out)
-            } catch (e: Exception) {
-                file.failWrite(out)
-                throw e
-            }
-        }
-        _agents.update { list }
+        file.write(list)
+        _agents.value = list
     }
+
+    /** Off the main thread: the first key of a new phone can take its security chip seconds. */
+    private suspend fun sealed(key: String, id: String): String =
+        withContext(Dispatchers.IO) { Base64.getEncoder().encodeToString(seal(key, id)) }
 
     /** The least used portrait hue, so agents look different from each other. */
     private fun nextHue(current: List<Agent>): Int {
@@ -116,7 +105,5 @@ class AgentStore(private val dir: File, private val seal: (plain: String, aad: S
 
     companion object {
         const val HUES = 6
-        private val json = Json { ignoreUnknownKeys = true }
-        private val serializer = ListSerializer(Agent.serializer())
     }
 }

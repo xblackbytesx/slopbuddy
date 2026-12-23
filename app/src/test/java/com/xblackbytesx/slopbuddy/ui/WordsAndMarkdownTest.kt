@@ -60,6 +60,21 @@ class WordsAndMarkdownTest {
         assertEquals("tracker", image.alt)
     }
 
+    /** A reply can nest as deep as it likes; drawing it must not run out of stack. */
+    @Test fun `absurd nesting stays shallow`() {
+        fun depth(b: List<MdBlock>): Int = b.maxOfOrNull {
+            1 + when (it) {
+                is MdBlock.Quote -> depth(it.blocks)
+                is MdBlock.ListBlock -> it.items.maxOfOrNull(::depth) ?: 0
+                else -> 0
+            }
+        } ?: 0
+        fun inlineDepth(i: List<Inline>): Int = i.maxOfOrNull { 1 + if (it is Inline.Styled) inlineDepth(it.children) else 0 } ?: 0
+        for (mark in listOf("> ", "- ", "1. ")) assertTrue(mark, depth(MarkdownParser.parse(mark.repeat(5_000) + "end")) in 2..40)
+        val emphasis = MarkdownParser.parse("*a **b ".repeat(3_000) + "end" + "** *".repeat(3_000))
+        assertTrue(inlineDepth((emphasis.first() as MdBlock.Para).inlines) <= 40)
+    }
+
     @Test fun `tables parse into rows of cells`() {
         val table = MarkdownParser.parse("| a | b |\n|---|---|\n| 1 | 2 |").single() as MdBlock.Table
         assertEquals(2, table.rows.size)

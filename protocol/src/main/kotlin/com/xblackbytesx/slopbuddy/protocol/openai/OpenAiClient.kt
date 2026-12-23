@@ -3,25 +3,20 @@
 
 package com.xblackbytesx.slopbuddy.protocol.openai
 
-import com.xblackbytesx.slopbuddy.protocol.SseReader
 import com.xblackbytesx.slopbuddy.protocol.Wire
 import com.xblackbytesx.slopbuddy.protocol.WireError
-import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.job
+import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
 
 /**
  * An OpenAI-compatible server. [baseUrl] is the API base as its docs give
@@ -45,13 +40,9 @@ class OpenAiClient(private val endpoint: OpenAiEndpoint, private val http: OkHtt
         .build()
 
     suspend fun models(): List<ModelEntry> = withContext(Dispatchers.IO) {
-        val response = execute { http.newCall(request("models").get().build()).execute() }
-        if (!response.isSuccessful) throw Wire.errorFor(response)
-        val text = response.use { it.body.string() }
-        try {
-            Wire.json.decodeFromString<ModelList>(text).data
-        } catch (e: IllegalArgumentException) {
-            throw WireError.Protocol("that address answered, but not with a model list", e)
+        Wire.exchange(http.newCall(request("models").get().build())) {
+            // A server that lists a model twice would otherwise show it twice.
+            Wire.decode<ModelList>(it.body.string(), "that address answered, but not with a model list").data.distinctBy(ModelEntry::id)
         }
     }
 
@@ -61,48 +52,23 @@ class OpenAiClient(private val endpoint: OpenAiEndpoint, private val http: OkHtt
      * `[DONE]` or when the server closes the stream; a dropped connection
      * throws a [WireError].
      */
-    fun chat(model: String, messages: List<ChatMessage>): Flow<ChatEvent> = flow {
-        val body = Wire.json.encodeToString(
-            ChatRequest.serializer(),
-            ChatRequest(model, messages, stream = true, streamOptions = StreamOptions(includeUsage = true)),
-        )
-        val call = streaming.newCall(
-            request("chat/completions").header("Accept", "text/event-stream").post(body.toRequestBody(JSON)).build(),
-        )
-        val handle = currentCoroutineContext().job.invokeOnCompletion { call.cancel() }
-        try {
-            val response = execute { call.execute() }
-            if (!response.isSuccessful) throw Wire.errorFor(response)
-            response.use {
-                val reader = SseReader(it.body.source())
-                while (true) {
-                    val frame = try {
-                        reader.next()
-                    } catch (e: IOException) {
-                        throw e as? WireError ?: WireError.Unreachable(e)
-                    } ?: break
-                    if (frame.data.trim() == "[DONE]") break
-                    for (event in parseChunk(frame.data)) emit(event)
-                }
-            }
-        } finally {
-            handle.dispose()
-        }
-    }.flowOn(Dispatchers.IO)
+    fun chat(model: String, messages: List<ChatMessage>): Flow<ChatEvent> = Wire.events(
+        call = {
+            val request = ChatRequest(model, messages, stream = true, streamOptions = StreamOptions(includeUsage = true))
+            streaming.newCall(request("chat/completions").header("Accept", "text/event-stream").post(jsonBody(request)).build())
+        },
+        isLast = { it.data.trim() == "[DONE]" },
+    ).transform { frame -> for (event in parseChunk(frame.data)) emit(event) }
 
     /** One short answer without streaming (chat titles). */
     suspend fun complete(model: String, messages: List<ChatMessage>, maxTokens: Int): String = withContext(Dispatchers.IO) {
-        val body = Wire.json.encodeToString(ChatRequest.serializer(), ChatRequest(model, messages, stream = false, maxTokens = maxTokens))
-        val response = execute { http.newCall(request("chat/completions").post(body.toRequestBody(JSON)).build()).execute() }
-        if (!response.isSuccessful) throw Wire.errorFor(response)
-        val text = response.use { it.body.string() }
-        val chunk = try {
-            Wire.json.decodeFromString<ChatChunk>(text)
-        } catch (e: IllegalArgumentException) {
-            throw WireError.Protocol("unexpected answer from chat/completions", e)
+        val body = jsonBody(ChatRequest(model, messages, stream = false, maxTokens = maxTokens))
+        Wire.exchange(http.newCall(request("chat/completions").post(body).build())) {
+            Wire.decode<ChatChunk>(it.body.string(), "unexpected answer from chat/completions").choices.firstOrNull()?.message?.content.orEmpty()
         }
-        chunk.choices.firstOrNull()?.message?.content.orEmpty()
     }
+
+    private fun jsonBody(request: ChatRequest) = Wire.json.encodeToString(ChatRequest.serializer(), request).toRequestBody(JSON)
 
     private fun request(path: String): Request.Builder {
         val url = endpoint.baseUrl.newBuilder().addPathSegments(path).build()
@@ -110,12 +76,6 @@ class OpenAiClient(private val endpoint: OpenAiEndpoint, private val http: OkHtt
             endpoint.apiKey?.let { header("Authorization", "Bearer $it") }
             header("Accept", "application/json")
         }
-    }
-
-    private inline fun execute(block: () -> Response): Response = try {
-        block()
-    } catch (e: IOException) {
-        throw e as? WireError ?: WireError.Unreachable(e)
     }
 
     companion object {
@@ -131,11 +91,16 @@ class OpenAiClient(private val endpoint: OpenAiEndpoint, private val http: OkHtt
             } catch (e: IllegalArgumentException) {
                 throw WireError.Protocol("unreadable stream chunk", e)
             } ?: throw WireError.Protocol("unreadable stream chunk")
-            if ("error" in obj) {
+            // Some gateways put `"error": null` in every healthy chunk.
+            if ((obj["error"] ?: JsonNull) !is JsonNull) {
                 val (code, message) = Wire.parseError(data)
                 throw WireError.Server(200, code, message ?: "the server stopped with an error")
             }
-            val chunk = Wire.json.decodeFromJsonElement(ChatChunk.serializer(), obj)
+            val chunk = try {
+                Wire.json.decodeFromJsonElement(ChatChunk.serializer(), obj)
+            } catch (e: IllegalArgumentException) {
+                throw WireError.Protocol("unreadable stream chunk", e)
+            }
             val out = ArrayList<ChatEvent>(3)
             chunk.choices.firstOrNull()?.let { choice ->
                 val delta = choice.delta ?: choice.message

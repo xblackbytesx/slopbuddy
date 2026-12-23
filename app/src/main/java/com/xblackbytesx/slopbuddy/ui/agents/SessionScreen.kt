@@ -4,16 +4,6 @@
 package com.xblackbytesx.slopbuddy.ui.agents
 
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,7 +14,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -35,23 +24,15 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
-import androidx.compose.material.icons.rounded.AddPhotoAlternate
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.SubdirectoryArrowRight
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -62,17 +43,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xblackbytesx.slopbuddy.AppGraph
@@ -81,16 +64,17 @@ import com.xblackbytesx.slopbuddy.agents.LiveTurn
 import com.xblackbytesx.slopbuddy.agents.Phase
 import com.xblackbytesx.slopbuddy.agents.TranscriptItem
 import com.xblackbytesx.slopbuddy.data.Agent
+import com.xblackbytesx.slopbuddy.notify.NotifyRules
 import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalChoice
 import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalRequest
-import com.xblackbytesx.slopbuddy.protocol.hermes.RunImage
+import com.xblackbytesx.slopbuddy.ui.common.BoxAction
+import com.xblackbytesx.slopbuddy.ui.common.BoxLook
+import com.xblackbytesx.slopbuddy.ui.common.FillOnce
+import com.xblackbytesx.slopbuddy.ui.common.FollowBottom
+import com.xblackbytesx.slopbuddy.ui.common.MessageBox
 import com.xblackbytesx.slopbuddy.ui.common.PhotoStrip
 import com.xblackbytesx.slopbuddy.ui.common.Portrait
 import com.xblackbytesx.slopbuddy.ui.common.TopBar
-import com.xblackbytesx.slopbuddy.ui.common.FollowBottom
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
-import androidx.compose.runtime.mutableIntStateOf
 import com.xblackbytesx.slopbuddy.ui.common.rememberNotificationAsk
 import com.xblackbytesx.slopbuddy.ui.markdown.CodeBox
 import com.xblackbytesx.slopbuddy.ui.markdown.LinkConfirm
@@ -120,8 +104,7 @@ fun SessionScreen(graph: AppGraph, agentId: String, sessionId: String?, draftId:
     var dismissedApproval by rememberSaveable { mutableStateOf<String?>(null) }
 
     val approval = live?.approval
-    val approvalKey = approval?.let { it.requestId ?: "${live?.runId}:${live?.lastSeq}" }
-    val sheetOpen = approval != null && dismissedApproval != approvalKey
+    val approvalKey = live?.let(NotifyRules::approvalKey)
 
     CompositionLocalProvider(LocalLinkHandler provides LinkHandler { linkToConfirm = it }) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
@@ -155,6 +138,7 @@ fun SessionScreen(graph: AppGraph, agentId: String, sessionId: String?, draftId:
             }
             Composer(
                 running = live?.isActive == true && live?.runId != null,
+                settingUp = ui.sending != null || (live?.isActive == true && live?.runId == null),
                 onSend = { askNotifications(); sent++; vm.send(it) },
                 onStop = vm::stop,
                 agentName = agent.name,
@@ -168,11 +152,12 @@ fun SessionScreen(graph: AppGraph, agentId: String, sessionId: String?, draftId:
         }
     }
 
-    if (sheetOpen) {
+    if (approval != null && approvalKey != null && dismissedApproval != approvalKey) {
         ApprovalSheet(
             agent = agent,
             request = approval,
-            onAnswer = { vm.answer(it) },
+            problem = ui.error,
+            onAnswer = { vm.answer(approval, it) },
             onDismiss = { dismissedApproval = approvalKey },
         )
     }
@@ -215,7 +200,7 @@ private fun Transcript(
                     "Describe the task. It keeps working if you leave, and asks before anything risky.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Slop.palette.inkMuted,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    textAlign = TextAlign.Center,
                 )
             }
         }
@@ -227,7 +212,7 @@ private fun Transcript(
         Box(modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
             if (error != null && !loading) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(error, style = MaterialTheme.typography.bodyLarge, color = Slop.palette.inkMuted, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    Text(error, style = MaterialTheme.typography.bodyLarge, color = Slop.palette.inkMuted, textAlign = TextAlign.Center)
                     Spacer(Modifier.height(12.dp))
                     TextButton(onClick = onRetry) { Text("Try again") }
                 }
@@ -276,6 +261,7 @@ private fun Transcript(
 @Composable
 private fun Composer(
     running: Boolean,
+    settingUp: Boolean,
     onSend: (String) -> Unit,
     onStop: () -> Unit,
     agentName: String,
@@ -287,113 +273,31 @@ private fun Composer(
     onDraftShown: () -> Unit,
 ) {
     val p = Slop.palette
-    val haptics = LocalHapticFeedback.current
     val field = rememberTextFieldState()
-    // A share's text arrives once (decision 36); it is yours to edit before sending.
-    LaunchedEffect(draftText) {
-        if (draftText != null) {
-            field.setTextAndPlaceCursorAtEnd(draftText)
-            onDraftShown()
-        }
-    }
-    // Android's photo picker: no permission, and only the photos you choose reach the app (decision 37).
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(RunImage.MAX_PER_MESSAGE)) { uris ->
-        if (uris.isNotEmpty()) onAddPhotos(uris)
-    }
-    // Photos go with a new message; while the agent works, only words can be added.
-    val hasText = field.text.isNotBlank() || (!running && photos.isNotEmpty() && preparing == 0)
+    FillOnce(field, draftText, onDraftShown)
+    // Photos go with a new message, all of them; while the agent works, only words can be added.
+    val canSend = !settingUp && preparing == 0 && (field.text.isNotBlank() || photos.isNotEmpty())
     Column(Modifier.fillMaxWidth()) {
         PhotoStrip(photos, preparing, onRemovePhoto, Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp))
-        Row(
-            Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            IconButton(
-                onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                enabled = !running && photos.size + preparing < RunImage.MAX_PER_MESSAGE,
-                modifier = Modifier.size(52.dp),
-            ) {
-                Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = "Add photos", tint = if (running) p.inkFaint else p.inkMuted)
-            }
-            Spacer(Modifier.width(4.dp))
-            Box(
-                Modifier
-                    .weight(1f)
-                    .heightIn(min = 52.dp)
-                    .clip(SlopShapes.agentInput)
-                    .background(p.raised)
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                if (field.text.isEmpty()) {
-                    Text(
-                        if (running) "Add to what $agentName is doing" else "Message $agentName",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = p.inkFaint,
-                    )
+        MessageBox(
+            field = field,
+            hint = if (running) "Add to what $agentName is doing" else "Message $agentName",
+            action = when {
+                running -> if (field.text.isNotBlank()) BoxAction.STEER else BoxAction.STOP
+                canSend -> BoxAction.SEND
+                else -> BoxAction.NONE
+            },
+            onAction = { action ->
+                if (action == BoxAction.STOP) onStop() else {
+                    onSend(field.text.toString())
+                    field.clearText()
                 }
-                BasicTextField(
-                    state = field,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = p.ink),
-                    cursorBrush = SolidColor(Slop.space.accent),
-                    lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            // One button that changes meaning: send, add to the running task, or stop.
-            val mode = when {
-                hasText && running -> "steer"
-                hasText -> "send"
-                running -> "stop"
-                else -> "idle"
-            }
-            AnimatedContent(
-                mode,
-                transitionSpec = { (fadeIn() + scaleIn(initialScale = 0.8f)) togetherWith (fadeOut() + scaleOut(targetScale = 0.8f)) },
-                label = "composerAction",
-            ) { m ->
-                val stop = m == "stop"
-                IconButton(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                        if (stop) onStop() else {
-                            onSend(field.text.toString())
-                            field.clearText()
-                        }
-                    },
-                    enabled = m != "idle",
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(SlopShapes.portrait)
-                        .background(
-                            when (m) {
-                                "idle" -> p.sunken
-                                "stop" -> p.attentionSoft
-                                else -> Slop.space.accent
-                            },
-                        ),
-                ) {
-                    Icon(
-                        when (m) {
-                            "stop" -> Icons.Rounded.Stop
-                            "steer" -> Icons.Rounded.SubdirectoryArrowRight
-                            else -> Icons.AutoMirrored.Rounded.Send
-                        },
-                        contentDescription = when (m) {
-                            "stop" -> "Stop"
-                            "steer" -> "Add to the running task"
-                            else -> "Send"
-                        },
-                        tint = when (m) {
-                            "idle" -> p.inkFaint
-                            "stop" -> p.attention
-                            else -> Slop.space.onAccent
-                        },
-                    )
-                }
-            }
-        }
+            },
+            look = BoxLook(SlopShapes.agentInput, SlopShapes.portrait, idle = p.sunken, stop = p.attentionSoft, onStop = p.attention),
+            photoCount = photos.size + preparing,
+            canAttach = !running,
+            onAddPhotos = onAddPhotos,
+        )
     }
 }
 
@@ -404,7 +308,14 @@ private fun Composer(
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ApprovalSheet(agent: Agent, request: ApprovalRequest, onAnswer: (ApprovalChoice) -> Unit, onDismiss: () -> Unit) {
+private fun ApprovalSheet(
+    agent: Agent,
+    request: ApprovalRequest,
+    /** Why the last answer didn't get through. */
+    problem: String?,
+    onAnswer: (ApprovalChoice) -> Unit,
+    onDismiss: () -> Unit,
+) {
     val p = Slop.palette
     val haptics = LocalHapticFeedback.current
     // Fully open at once: every choice visible, nothing half-hidden below the fold.
@@ -426,10 +337,14 @@ private fun ApprovalSheet(agent: Agent, request: ApprovalRequest, onAnswer: (App
                     Text("Nothing happens until you choose.", style = MaterialTheme.typography.bodySmall, color = p.inkMuted)
                 }
             }
-            request.description?.takeIf { it.isNotBlank() }?.let {
-                Text(it, style = MaterialTheme.typography.bodyLarge, color = p.ink)
+            // However long the command is, all of it can be read and every answer stays on screen.
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                request.description?.takeIf { it.isNotBlank() }?.let {
+                    Text(it, style = MaterialTheme.typography.bodyLarge, color = p.ink)
+                }
+                request.command?.takeIf { it.isNotBlank() }?.let { CodeBox(it, "command", wrap = true) }
             }
-            request.command?.takeIf { it.isNotBlank() }?.let { CodeBox(it, "command") }
+            if (problem != null) Text(problem, style = MaterialTheme.typography.bodySmall, color = p.attention)
             val choices = request.choices
             if (ApprovalChoice.ONCE in choices) {
                 Button(

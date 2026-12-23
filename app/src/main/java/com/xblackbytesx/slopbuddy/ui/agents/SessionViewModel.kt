@@ -5,6 +5,8 @@
 
 package com.xblackbytesx.slopbuddy.ui.agents
 
+import android.net.Uri
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.xblackbytesx.slopbuddy.AppGraph
@@ -12,17 +14,23 @@ import com.xblackbytesx.slopbuddy.agents.LiveTurn
 import com.xblackbytesx.slopbuddy.agents.Transcript
 import com.xblackbytesx.slopbuddy.agents.TranscriptItem
 import com.xblackbytesx.slopbuddy.agents.describe
+import com.xblackbytesx.slopbuddy.protocol.WireError
 import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalChoice
+import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalRequest
 import com.xblackbytesx.slopbuddy.protocol.hermes.ModelOptions
 import com.xblackbytesx.slopbuddy.protocol.hermes.RunModel
-import android.net.Uri
 import com.xblackbytesx.slopbuddy.share.Attachments
 import com.xblackbytesx.slopbuddy.share.Photo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
@@ -59,7 +67,7 @@ class SessionViewModel(
     val photos: StateFlow<List<Photo>> = attachments.photos
     val preparing: StateFlow<Int> = attachments.preparing
 
-    /** A share's text for the message box, once (decision 36); the screen clears it after use. */
+    /** Words for the message box, once: a share's (decision 36), or yours after a send that failed. */
     private val _draftText = MutableStateFlow<String?>(null)
     val draftText: StateFlow<String?> = _draftText.asStateFlow()
     private val _ui = MutableStateFlow(SessionUi(loading = initialSessionId != null))
@@ -68,8 +76,6 @@ class SessionViewModel(
     val live: StateFlow<LiveTurn?> = sessionId
         .flatMapLatest { id -> if (id == null) flowOf(null) else graph.hub.live(agentId, id) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
-
-    val currentSessionId: String? get() = sessionId.value
 
     /**
      * The session shown, which a new session gets with its first message.
@@ -102,38 +108,48 @@ class SessionViewModel(
     }
 
     private var loadedAt = 0L
-    private var reloading = false
+    private var reloading: Job? = null
 
     /** On coming back to the screen: reload if the transcript is older than 30 s or failed. */
     fun refreshIfStale() {
-        if (sessionId.value == null || reloading) return
-        if (_ui.value.error != null || System.currentTimeMillis() - loadedAt > 30_000) reload()
+        if (sessionId.value == null || reloading?.isActive == true) return
+        if (_ui.value.error != null || SystemClock.elapsedRealtime() - loadedAt > 30_000) reload()
     }
 
     fun reload() {
         val id = sessionId.value ?: return
-        reloading = true
+        // The newest request wins: an older answer must never replace a newer transcript.
+        reloading?.cancel()
         // Only an empty screen shows loading; one with a transcript keeps it while it refreshes.
         _ui.update { it.copy(loading = it.items.isEmpty(), error = if (it.items.isEmpty()) null else it.error) }
-        viewModelScope.launch {
+        reloading = viewModelScope.launch {
             try {
                 val client = graph.hub.client(agentId)
-                val messages = client.messages(id).data
-                val title = runCatching { client.session(id).title }.getOrNull()
+                // Only a run that was over before the question can be in the answer.
+                val over = graph.hub.live(agentId, id).first()?.isActive == false
+                val (messages, title) = coroutineScope {
+                    val title = async {
+                        try {
+                            client.session(id).title
+                        } catch (e: WireError) {
+                            null // The transcript matters more than its name.
+                        }
+                    }
+                    client.messages(id).data to title.await()
+                }
                 // Swap the finished live turn for the saved one in the same frame.
                 _ui.update { it.copy(items = Transcript.build(messages), title = title ?: it.title, loading = false, error = null) }
-                loadedAt = System.currentTimeMillis()
+                loadedAt = SystemClock.elapsedRealtime()
                 // A run that ended while nobody watched is now in the transcript.
-                graph.hub.clearFinished(agentId, id)
+                if (over) graph.hub.clearFinished(agentId, id)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _ui.update { it.copy(loading = false, error = describe(e)) }
-            } finally {
-                reloading = false
             }
         }
     }
 
-    /** Sends a new message, or adds to the run that is still working. */
     fun draftShown() { _draftText.value = null }
 
     /** Adds picked photos, up to Hermes's ten per message; each is shrunk and stripped first. */
@@ -143,33 +159,38 @@ class SessionViewModel(
 
     /**
      * Sends what is in the message box. While the agent works, text is added
-     * to the running task (steer); photos wait for the next message.
+     * to the running task (steer); photos wait for the next message. What
+     * can't be sent goes back into the box.
      */
     fun send(text: String) {
         val trimmed = text.trim()
         val running = live.value?.takeIf { it.isActive && it.runId != null }
         if (trimmed.isEmpty() && (running != null || attachments.photos.value.isEmpty())) return
+        // Still being set up: the box offers no Send then, but a second tap can be on its way.
+        if (running == null && (_ui.value.sending != null || live.value?.isActive == true)) return giveBack(trimmed)
         val photos = if (running != null) emptyList() else attachments.takeAll()
+        if (running == null) _ui.update { it.copy(sending = trimmed, sendingPhotos = photos.map { p -> p.path }, error = null) }
         viewModelScope.launch {
             try {
                 if (running != null) {
                     graph.hub.steer(agentId, sessionId.value ?: return@launch, trimmed)
                 } else {
-                    _ui.update { it.copy(sending = trimmed, sendingPhotos = photos.map { p -> p.path }, error = null) }
                     // The id is set before the run starts: a fast run's finish must find it (decision 35).
                     graph.hub.send(agentId, sessionId.value, trimmed, newSessionModel = _ui.value.model, photos = photos) { id ->
                         sessionId.value = id
                     }
                 }
             } catch (e: Exception) {
-                // Not sent: the photos go back into the box to try again.
                 attachments.restore(photos)
+                giveBack(trimmed)
                 _ui.update { it.copy(error = describe(e)) }
             } finally {
                 _ui.update { it.copy(sending = null, sendingPhotos = emptyList()) }
             }
         }
     }
+
+    private fun giveBack(text: String) { _draftText.value = text.ifEmpty { null } }
 
     fun loadModels(refresh: Boolean = false) {
         if (_models.value.loading || (!refresh && _models.value.options != null)) return
@@ -201,10 +222,11 @@ class SessionViewModel(
         }
     }
 
-    fun answer(choice: ApprovalChoice) {
+    /** Answers [request], the one on screen, and no other that may have replaced it. */
+    fun answer(request: ApprovalRequest, choice: ApprovalChoice) {
         val id = sessionId.value ?: return
         viewModelScope.launch {
-            runCatching { graph.hub.approve(agentId, id, choice) }.onFailure { e -> _ui.update { it.copy(error = describe(e)) } }
+            runCatching { graph.hub.approve(agentId, id, request, choice) }.onFailure { e -> _ui.update { it.copy(error = describe(e)) } }
         }
     }
 }

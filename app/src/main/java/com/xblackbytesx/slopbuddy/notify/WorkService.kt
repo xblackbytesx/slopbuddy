@@ -3,6 +3,7 @@
 
 package com.xblackbytesx.slopbuddy.notify
 
+import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -45,7 +46,7 @@ class WorkService : Service() {
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         stopSelf(lastStartId)
                     } else {
-                        getSystemService(android.app.NotificationManager::class.java)
+                        getSystemService(NotificationManager::class.java)
                             .notify(Notifier.WORKING_ID, graph.notifier.working(busy, graph.watcher.names(busy)))
                     }
                 }

@@ -6,10 +6,15 @@ package com.xblackbytesx.slopbuddy.notify
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.xblackbytesx.slopbuddy.AppGraph
+import com.xblackbytesx.slopbuddy.agents.LiveRun
+import com.xblackbytesx.slopbuddy.agents.Phase
 import com.xblackbytesx.slopbuddy.graph
 import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalChoice
+import java.io.IOException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -29,18 +34,11 @@ class ApprovalReceiver : BroadcastReceiver() {
         val graph = context.graph
         val pending = goAsync()
         graph.scope.launch {
-            val key = NotifyRules.runKey(agentId, sessionId)
             try {
-                // After the process was ended, the run comes back as it replays; give it a moment.
-                withTimeoutOrNull(10_000) {
-                    graph.hub.allRuns.first { runs -> runs.any { NotifyRules.runKey(it.agentId, it.sessionId) == key } }
-                }
-                val answered = graph.hub.approveRequest(agentId, sessionId, requestId, choice)
-                // Not answered: the question changed or was answered elsewhere; the watcher shows what is current.
-                if (answered) graph.notifier.clearNeedsYou(key)
+                // Android allows a broadcast about ten seconds.
+                withTimeout(9_000) { answer(graph, agentId, sessionId, requestId, choice) }
             } catch (e: Exception) {
-                val name = graph.agents.find(agentId)?.name ?: "Your agent"
-                graph.notifier.answerFailed(agentId, sessionId, name)
+                graph.notifier.answerFailed(agentId, sessionId, graph.agents.find(agentId)?.name ?: "Your agent")
             } finally {
                 pending.finish()
             }
@@ -48,6 +46,33 @@ class ApprovalReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        /**
+         * Answers [requestId] if it is still the question waiting. After the
+         * process was ended the run comes back without its question and
+         * replays from the start, so this waits until that question is back
+         * or the run turns out to be over.
+         */
+        internal suspend fun answer(graph: AppGraph, agentId: String, sessionId: String, requestId: String, choice: ApprovalChoice) {
+            fun turnIn(runs: List<LiveRun>) = runs.firstOrNull { it.agentId == agentId && it.sessionId == sessionId }?.turn
+            withTimeoutOrNull(5_000) {
+                graph.hub.allRuns.first { runs ->
+                    val turn = turnIn(runs)
+                    turn != null && (!turn.isActive || turn.approval?.requestId == requestId)
+                }
+            }
+            if (graph.hub.approveRequest(agentId, sessionId, requestId, choice)) {
+                graph.notifier.clearNeedsYou(NotifyRules.runKey(agentId, sessionId))
+                return
+            }
+            when (turnIn(graph.hub.allRuns.first())?.phase) {
+                // Not connected yet, so nobody knows whether it still waits: say the answer didn't get through.
+                Phase.RECONNECTING -> throw IOException("the run is not back yet")
+                // A newer question has its own notification in this one's place.
+                Phase.NEEDS_YOU -> Unit
+                else -> graph.notifier.clearNeedsYou(NotifyRules.runKey(agentId, sessionId))
+            }
+        }
+
         const val AGENT = "agent"
         const val SESSION = "session"
         const val REQUEST = "request"

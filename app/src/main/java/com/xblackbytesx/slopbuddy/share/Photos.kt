@@ -41,7 +41,7 @@ class PhotoPrep(private val resolver: ContentResolver, private val dir: File) {
         val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
             decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             val (w, h) = fit(info.size.width, info.size.height)
-            if (w != info.size.width) decoder.setTargetSize(w, h)
+            if (w != info.size.width || h != info.size.height) decoder.setTargetSize(w, h)
         }
         write(bitmap, png).also { bitmap.recycle() }
     } catch (e: Exception) {

@@ -3,8 +3,11 @@
 
 package com.xblackbytesx.slopbuddy
 
-import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.hasClickAction
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.net.Uri
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
@@ -12,50 +15,45 @@ import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
-import androidx.compose.ui.test.performTextClearance
-import androidx.core.app.ActivityOptionsCompat
-import com.xblackbytesx.slopbuddy.ui.BackupKey
-import com.xblackbytesx.slopbuddy.ui.SettingsKey
-import com.xblackbytesx.slopbuddy.share.Photo
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
-import androidx.compose.ui.test.SemanticsMatcher
-import androidx.compose.ui.test.hasScrollToNodeAction
-import androidx.compose.ui.test.performScrollToNode
-import androidx.compose.ui.test.onAllNodesWithContentDescription
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.net.Uri
-import androidx.navigation3.runtime.NavKey
-import com.xblackbytesx.slopbuddy.share.ShareIn
-import com.xblackbytesx.slopbuddy.ui.HomeKey
-import com.xblackbytesx.slopbuddy.ui.ShareKey
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
-import androidx.compose.ui.test.hasSetTextAction
-import org.robolectric.RuntimeEnvironment
+import androidx.core.app.ActivityOptionsCompat
+import androidx.navigation3.runtime.NavKey
+import androidx.room.Room
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.github.takahirom.roborazzi.captureScreenRoboImage
-import com.xblackbytesx.slopbuddy.ui.SlopBuddyRoot
-import com.xblackbytesx.slopbuddy.ui.theme.SlopBuddyTheme
-import com.xblackbytesx.slopbuddy.ui.theme.ThemeMode
-import androidx.room.Room
 import com.xblackbytesx.slopbuddy.data.ServerKind
 import com.xblackbytesx.slopbuddy.data.chat.ChatDb
 import com.xblackbytesx.slopbuddy.data.chat.ChatStore
 import com.xblackbytesx.slopbuddy.data.chat.MessageRow
+import com.xblackbytesx.slopbuddy.share.Photo
+import com.xblackbytesx.slopbuddy.share.ShareIn
+import com.xblackbytesx.slopbuddy.ui.BackupKey
+import com.xblackbytesx.slopbuddy.ui.HomeKey
+import com.xblackbytesx.slopbuddy.ui.SettingsKey
+import com.xblackbytesx.slopbuddy.ui.ShareKey
+import com.xblackbytesx.slopbuddy.ui.SlopBuddyRoot
+import com.xblackbytesx.slopbuddy.ui.theme.SlopBuddyTheme
+import com.xblackbytesx.slopbuddy.ui.theme.ThemeMode
 import java.io.File
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -68,6 +66,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -211,6 +210,36 @@ class ScreenshotTest {
         captureScreenRoboImage(File(out, "session-approval.png").path)
         assertEquals(1, hermes.runsStarted.size)
         assertTrue(hermes.runsStarted.single().contains("\"session_id\":\"s_new\""))
+    }
+
+    /** What couldn't be sent is back in the box, not lost. */
+    @Test fun aRefusedMessageReturnsToTheBox() {
+        hermes.refuseRuns = true
+        addAgents()
+        show()
+        waitForText("Sir SlopALot")
+        rule.onNodeWithText("Sir SlopALot").performClick()
+        waitForText("Weekend in Ghent")
+        rule.onNodeWithText("Weekend in Ghent").performClick()
+        waitForText("Back on the 15:12 train")
+        rule.onNode(hasSetTextAction()).performTextInput("And a hotel?")
+        rule.onNodeWithContentDescription("Send").performClick()
+        val box = hasSetTextAction() and hasText("And a hotel?")
+        waitForApp(what = "the words to come back") { rule.onAllNodes(box).fetchSemanticsNodes().isNotEmpty() }
+        waitForText("Too many runs")
+        assertTrue(hermes.runsStarted.isEmpty())
+    }
+
+    /** Decision 20: chats outlive the server they were with. */
+    @Test fun chatsStayReadableWithoutAServer() {
+        val server = addConverge()
+        runBlocking { assertTrue(graph.removeServer(server)) }
+        show()
+        rule.onNodeWithText("Chats").performClick()
+        waitForText("Night train to Vienna")
+        waitForText("Add a server")
+        rule.onNodeWithText("Night train to Vienna").performClick()
+        waitForText("Nightjet")
     }
 
     @Test fun sessionModelSwitch() {

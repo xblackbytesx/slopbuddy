@@ -42,11 +42,15 @@ class NotifyWatcher(
         scope.launch {
             combine(agentHub.allRuns, chatHub().allReplies, foreground) { runs, replies, front -> Triple(runs, replies, front) }
                 .collect { (runs, replies, front) ->
-                    val effects = synchronized(rules) { rules.step(runs, replies, front) }
+                    val effects = rules.step(runs, replies, front)
                     effects.forEach { apply(it) }
                     val now = NotifyRules.busy(runs, replies)
-                    _busy.value = now
-                    if (now.any) ensureService()
+                    // Only when it changes: this runs for every word an agent writes, and a start
+                    // Android refuses in the background is refused every time.
+                    if (now != _busy.value) {
+                        _busy.value = now
+                        if (now.any) ensureService()
+                    }
                 }
         }
     }
@@ -79,8 +83,6 @@ class NotifyWatcher(
         try {
             context.startForegroundService(Intent(context, WorkService::class.java))
         } catch (e: ForegroundServiceStartNotAllowedException) {
-            serviceRunning.set(false)
-        } catch (e: IllegalStateException) {
             serviceRunning.set(false)
         }
     }

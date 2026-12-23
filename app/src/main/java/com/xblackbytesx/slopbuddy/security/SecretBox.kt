@@ -4,9 +4,12 @@
 package com.xblackbytesx.slopbuddy.security
 
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
-import android.security.keystore.StrongBoxUnavailableException
+import java.security.GeneralSecurityException
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.ProviderException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -32,28 +35,37 @@ interface SecretCodec {
  */
 class SecretBox(private val alias: String = "slopbuddy.secrets.v1") : SecretCodec {
 
-    override fun seal(plain: ByteArray, aad: String): ByteArray {
+    /** Throws [SecretUnavailable] when the Keystore can't make or use its key (the phone is locked, for one). */
+    override fun seal(plain: ByteArray, aad: String): ByteArray = keystore {
         val cipher = Cipher.getInstance(TRANSFORM)
         cipher.init(Cipher.ENCRYPT_MODE, key())
         cipher.updateAAD(aad.toByteArray())
         val iv = cipher.iv
         check(iv.size == IV_BYTES)
         val sealed = cipher.doFinal(plain)
-        return byteArrayOf(VERSION) + iv + sealed
+        byteArrayOf(VERSION) + iv + sealed
     }
 
     /** Throws [SecretUnavailable] when the key is gone (Keystore cleared) or the data was tampered with. */
     override fun open(sealed: ByteArray, aad: String): ByteArray {
         if (sealed.size < 1 + IV_BYTES + 16 || sealed[0] != VERSION) throw SecretUnavailable("unknown format")
-        val key = existingKey() ?: throw SecretUnavailable("key missing")
-        return try {
+        return keystore {
+            val key = existingKey() ?: throw SecretUnavailable("key missing")
             val cipher = Cipher.getInstance(TRANSFORM)
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, sealed, 1, IV_BYTES))
             cipher.updateAAD(aad.toByteArray())
             cipher.doFinal(sealed, 1 + IV_BYTES, sealed.size - 1 - IV_BYTES)
-        } catch (e: java.security.GeneralSecurityException) {
-            throw SecretUnavailable(e.javaClass.simpleName)
         }
+    }
+
+    /** Every way the Keystore fails, as one [SecretUnavailable]. */
+    private inline fun <T> keystore(block: () -> T): T = try {
+        block()
+    } catch (e: GeneralSecurityException) {
+        // A key that exists but can't be used now: the phone is locked. A bad tag never gets better.
+        throw SecretUnavailable(e.javaClass.simpleName, temporary = e is InvalidKeyException && e !is KeyPermanentlyInvalidatedException)
+    } catch (e: ProviderException) {
+        throw SecretUnavailable(e.javaClass.simpleName, temporary = true)
     }
 
     private fun keyStore() = KeyStore.getInstance(KEYSTORE).apply { load(null) }
@@ -77,7 +89,8 @@ class SecretBox(private val alias: String = "slopbuddy.secrets.v1") : SecretCode
                 init(spec)
                 generateKey()
             }
-        } catch (e: StrongBoxUnavailableException) {
+        } catch (e: ProviderException) {
+            // No StrongBox, or one that refuses (StrongBoxUnavailableException is one of these).
             if (!strongBox) throw e
             generate(strongBox = false)
         }
@@ -91,4 +104,5 @@ class SecretBox(private val alias: String = "slopbuddy.secrets.v1") : SecretCode
     }
 }
 
-class SecretUnavailable(reason: String) : Exception(reason)
+/** [temporary]: may work again once the phone is unlocked; otherwise the key has to be entered again. */
+class SecretUnavailable(reason: String, val temporary: Boolean = false) : Exception(reason)

@@ -13,6 +13,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.SocketEffect
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -52,6 +53,21 @@ class HermesClientTest {
         server.enqueue(json("""{"status":"ok","platform":"hermes-agent","version":"1.0.0"}"""))
         assertEquals("1.0.0", client().health().version)
         assertNull(server.takeRequest().headers["Authorization"])
+    }
+
+    @Test fun `an answer cut off halfway is a network error, not a crash`() = runBlocking {
+        server.enqueue(
+            MockResponse.Builder().addHeader("Content-Type", "application/json").body("x".repeat(20_000))
+                .onResponseBody(SocketEffect.CloseSocket()).build(),
+        )
+        val error = runCatching { client().sessions() }.exceptionOrNull()
+        assertTrue("$error", error is WireError.Unreachable)
+    }
+
+    @Test fun `odd shapes inside a message are skipped`() = runBlocking {
+        server.enqueue(json("""{"data":[{"id":1,"role":"assistant","content":[{"type":{"odd":1},"text":["no"]},{"type":"text","text":"yes"}],
+            "tool_calls":[{"function":{"name":["odd"]}}]}]}"""))
+        assertEquals("yes", client().messages("s").data.single().text)
     }
 
     @Test fun `profiles are addressed under p`() = runBlocking {
@@ -127,8 +143,8 @@ class HermesClientTest {
             {"id":3,"role":"tool","tool_name":"web_search","content":"results"}]}"""))
         val page = client().messages("s")
         assertEquals(listOf("Hi", "Hello", "results"), page.data.map { it.text })
-        assertEquals(listOf("web_search"), page.data[1].requestedTools)
-        assertEquals("2", page.data[1].stableId)
+        assertEquals(listOf("web_search"), page.data[1].requestedToolCalls.map { it.second })
+        assertEquals("2", page.data[1].savedId)
     }
 
     @Test fun `model options read the picker inventory and skip setup rows`() = runBlocking {

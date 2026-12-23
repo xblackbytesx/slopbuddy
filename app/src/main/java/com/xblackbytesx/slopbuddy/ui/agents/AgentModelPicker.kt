@@ -77,21 +77,25 @@ fun SessionModelChip(picked: RunModel?, default: RunModel?, enabled: Boolean, on
     }
 }
 
+internal sealed interface PickRow {
+    data class Provider(val slug: String, val name: String) : PickRow
+    data class Model(val model: RunModel) : PickRow
+}
+
 /**
- * The rows for [query]: a provider's name (a String) followed by its
- * matching models ([RunModel]s). The agent's current provider comes first,
+ * The rows for [query]: each provider followed by its matching models. The agent's current provider comes first,
  * then the ones declared in its own config, then catalogs, each group in
  * Hermes's order (decision 33), so a big catalog never buries your own.
  */
-internal fun pickRows(options: ModelOptions, query: String): List<Any> {
+internal fun pickRows(options: ModelOptions, query: String): List<PickRow> {
     val q = query.trim()
     return buildList {
-        val ordered = options.providers.sortedBy { if (it.isCurrent) 0 else if (it.isUserDefined) 1 else 2 }
+        val ordered = options.providers.distinctBy { it.slug }.sortedBy { if (it.isCurrent) 0 else if (it.isUserDefined) 1 else 2 }
         for (provider in ordered) {
-            val models = provider.models.filter { q.isEmpty() || it.contains(q, ignoreCase = true) || (provider.name ?: "").contains(q, ignoreCase = true) }
+            val models = provider.models.distinct().filter { q.isEmpty() || it.contains(q, ignoreCase = true) || (provider.name ?: "").contains(q, ignoreCase = true) }
             if (models.isEmpty()) continue
-            add(provider.name ?: provider.slug)
-            models.forEach { add(RunModel(it, provider.slug)) }
+            add(PickRow.Provider(provider.slug, provider.name ?: provider.slug))
+            models.forEach { add(PickRow.Model(RunModel(it, provider.slug))) }
         }
     }
 }
@@ -176,18 +180,20 @@ fun AgentModelPicker(
                             )
                         }
                     }
-                    items(rows, key = { row -> if (row is RunModel) "m:${row.provider}/${row.model}" else "h:$row" }) { row ->
-                        if (row is RunModel) {
-                            val short = shortModel(row.model)
-                            ModelRow(
-                                title = short,
-                                subtitle = row.model.takeIf { it != short },
-                                selected = picked?.model == row.model && (picked.provider == null || picked.provider == row.provider),
-                                onClick = { onPick(row) },
-                            )
-                        } else {
-                            Text(
-                                row.toString().uppercase(),
+                    items(rows, key = { row -> if (row is PickRow.Model) "m:${row.model.provider}/${row.model.model}" else "h:${(row as PickRow.Provider).slug}" }) { row ->
+                        when (row) {
+                            is PickRow.Model -> {
+                                val (model, provider) = row.model
+                                val short = shortModel(model)
+                                ModelRow(
+                                    title = short,
+                                    subtitle = model.takeIf { it != short },
+                                    selected = picked?.model == model && (picked.provider == null || picked.provider == provider),
+                                    onClick = { onPick(row.model) },
+                                )
+                            }
+                            is PickRow.Provider -> Text(
+                                row.name.uppercase(),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = p.inkFaint,
                                 modifier = Modifier.padding(start = 10.dp, top = 16.dp, bottom = 6.dp),

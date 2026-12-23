@@ -58,32 +58,34 @@ object Transcript {
             parts = null
         }
 
-        fun agentParts(m: HermesMessage): MutableList<TurnPart> =
-            parts ?: mutableListOf<TurnPart>().also { parts = it; turnKey = "a:${m.stableId}" }
+        fun agentParts(mid: String): MutableList<TurnPart> =
+            parts ?: mutableListOf<TurnPart>().also { parts = it; turnKey = "a:$mid" }
 
-        for (m in messages) {
+        messages.forEachIndexed { index, m ->
+            // Hermes numbers its messages; the place in the list stands in where it doesn't, so keys never collide.
+            val mid = m.savedId ?: "#$index"
             when (m.role) {
                 "user" -> {
                     flush()
                     val photos = m.photoCount
                     val text = if (photos > 0) m.photoText else m.text
-                    if (text.isNotBlank() || photos > 0) items += TranscriptItem.You("u:${m.stableId}", text, photos)
+                    if (text.isNotBlank() || photos > 0) items += TranscriptItem.You("u:$mid", text, photos)
                 }
                 "assistant" -> {
-                    val p = agentParts(m)
+                    val p = agentParts(mid)
                     val thinking = (m.reasoning ?: m.reasoningContent)?.takeIf { it.isNotBlank() }
-                    if (thinking != null) p += TurnPart.Thinking("t:${m.stableId}", thinking)
-                    if (m.text.isNotBlank()) p += TurnPart.Prose("p:${m.stableId}", m.text)
+                    if (thinking != null) p += TurnPart.Thinking("t:$mid", thinking)
+                    if (m.text.isNotBlank()) p += TurnPart.Prose("p:$mid", m.text)
                     val calls = m.requestedToolCalls
                     if (calls.isNotEmpty()) {
                         val newSteps = calls.mapIndexed { i, (id, name) ->
-                            Step(key = id ?: "s:${m.stableId}:$i", tool = name, detail = null, result = null, state = Step.State.DONE)
+                            Step(key = id ?: "s:$mid:$i", tool = name, detail = null, result = null, state = Step.State.DONE)
                         }
-                        p.appendSteps("g:${m.stableId}", newSteps)
+                        p.appendSteps("g:$mid", newSteps)
                     }
                 }
                 "tool" -> {
-                    val p = agentParts(m)
+                    val p = agentParts(mid)
                     val result = m.text.take(RESULT_PREVIEW).ifBlank { null }
                     val group = p.lastOrNull() as? TurnPart.Steps
                     val index = group?.steps?.indexOfFirst { it.key == m.toolCallId } ?: -1
@@ -91,7 +93,7 @@ object Transcript {
                         val updated = group.steps.toMutableList().also { it[index] = it[index].copy(result = result) }
                         p[p.lastIndex] = group.copy(steps = updated)
                     } else {
-                        p.appendSteps("g:${m.stableId}", listOf(Step("s:${m.stableId}", m.toolName ?: "tool", null, result, Step.State.DONE)))
+                        p.appendSteps("g:$mid", listOf(Step("s:$mid", m.toolName ?: "tool", null, result, Step.State.DONE)))
                     }
                 }
                 else -> Unit // system prompts and unknown roles are not shown.
@@ -110,7 +112,11 @@ object Transcript {
 }
 
 /** Where a live run stands, as the person should understand it. */
-enum class Phase { STARTING, WORKING, NEEDS_YOU, STOPPING, RECONNECTING, DONE, FAILED, STOPPED }
+enum class Phase {
+    STARTING, WORKING, NEEDS_YOU, STOPPING, RECONNECTING, DONE, FAILED, STOPPED;
+
+    val isActive: Boolean get() = this != DONE && this != FAILED && this != STOPPED
+}
 
 @Immutable
 data class LiveTurn(
@@ -127,7 +133,19 @@ data class LiveTurn(
     /** Hermes dropped early events; the saved transcript is the only full record. */
     val truncated: Boolean = false,
 ) {
-    val isActive: Boolean get() = phase !in setOf(Phase.DONE, Phase.FAILED, Phase.STOPPED)
+    val isActive: Boolean get() = phase.isActive
+
+    /** The connection dropped; a question still waiting, or your Stop, stays on screen meanwhile. */
+    fun reconnecting(): LiveTurn = when {
+        phase == Phase.STOPPING -> this
+        approval != null -> copy(phase = Phase.NEEDS_YOU)
+        else -> copy(phase = Phase.RECONNECTING)
+    }
+
+    /** [request] was answered, here or elsewhere. A newer question, or your Stop, is left alone. */
+    fun answered(request: ApprovalRequest): LiveTurn =
+        if (approval != request) this
+        else copy(approval = null, phase = if (phase == Phase.NEEDS_YOU) Phase.WORKING else phase)
 }
 
 /** Folds run events into a [LiveTurn]. Pure; every case is unit-tested. */
@@ -157,7 +175,7 @@ object LiveTurnReducer {
             is RunEvent.ApprovalRequested -> t.copy(approval = event.request, phase = Phase.NEEDS_YOU)
             is RunEvent.ApprovalResolved ->
                 if (t.approval == null || event.requestId == null || event.requestId == t.approval.requestId) {
-                    t.copy(approval = null, phase = Phase.WORKING)
+                    t.copy(approval = null, phase = if (t.phase == Phase.STOPPING) Phase.STOPPING else Phase.WORKING)
                 } else {
                     t
                 }

@@ -60,7 +60,7 @@ class NotifyRules {
                 out += Effect.ClearNeedsYou(key)
             }
 
-            val endedNow = before != null && before.isActivePhase() && !turn.phase.isActivePhase()
+            val endedNow = before != null && before.isActive && !turn.phase.isActive
             if (endedNow && !foreground) out += Effect.Finished(run)
         }
         for (gone in phases.keys - seen) {
@@ -94,7 +94,5 @@ class NotifyRules {
             agentIds = runs.filter { it.turn.isActive }.map { it.agentId }.distinct(),
             chats = replies.values.count { it.isWriting },
         )
-
-        private fun Phase.isActivePhase() = this !in setOf(Phase.DONE, Phase.FAILED, Phase.STOPPED)
     }
 }

@@ -22,7 +22,7 @@ servers you point it at.
 | `app/.../agents/` | `AgentHub` (owns live runs), `Turns` (transcript shape and the live-turn reducer). |
 | `app/.../chats/` | `ChatHub` (owns answers being written, titles). |
 | `app/.../notify/` | `NotifyRules` (pure), `NotifyWatcher`, `Notifier`, `WorkService`, `ApprovalReceiver`. |
-| `app/.../data/` | `AgentStore` (agents.json), `ServerStore` (chat-servers.json), `chat/` (Room `ChatDb`, `ChatStore`, `PhotoWindow`), `Prefs`, `LocalNetwork`. |
+| `app/.../data/` | `JsonFile` (atomic JSON files), `AgentStore` (agents.json), `ServerStore` (chat-servers.json), `chat/` (Room `ChatDb`, `ChatStore`, `PhotoWindow`), `Prefs`, `LocalNetwork`. |
 | `app/.../share/` | Share drafts (`DraftStore`, `ShareIntents`), photo preparation (`PhotoPrep`), message-box photos (`Attachments`). |
 | `app/.../backup/` | Encrypted backups: file format (`BackupCrypto`), `Backups` (write, preview, restore), `AutoBackup` (daily to a folder), `Passphrase`. |
 | `app/.../security/` | `SecretBox` (Keystore AES-GCM), `confirmIdentity` (Android's own fingerprint or screen-lock prompt). |
@@ -153,7 +153,11 @@ servers you point it at.
     with the same idempotency key, and writes active run ids to
     `active-runs.json` so they are picked up again after process death
     (replayed from the start, reduced to the same state). A run that ends
-    clears itself when its session is reloaded.
+    clears itself when its session is reloaded. Amended 2026-12-23: the
+    hub also does the sending, so leaving right after Send loses nothing;
+    a session has one run at a time; a stop that fails puts the run back
+    where it stood; a locked phone delays a reconnect, it never fails the
+    run.
 
 16. **Navigation 3 (2026-12-11).** The back stack is plain state: typed
     keys, predictive back, per-entry ViewModels and saved state through
@@ -169,14 +173,17 @@ servers you point it at.
     drawn with our own composables. Raw HTML is shown as text. Images are
     never loaded (a remote image is a tracking pixel and a data leak);
     they become a link with their alt text. Every link opens behind a
-    confirm dialog that shows the real host.
+    confirm dialog that shows the real host. Amended 2026-12-23: the
+    address shown is the one opened, and nesting is capped at 32 levels.
 
 19. **Approvals (2026-12-11).** An approval request opens a full sheet the
     moment it arrives: what the agent wants in its own words, the exact
     command (as Hermes redacted it), and the choices it offered. "Allow
     once" is the easy, primary choice; "Allow for this session" is
     secondary; "Don't allow" is outlined in terracotta; "Always allow
-    this" is a quiet text button behind its own confirm dialog. The agent
+    this" is a quiet text button behind its own confirm dialog. A long
+    command wraps and scrolls, so all of it can be read and every answer
+    stays on screen (2026-12-23). The agent
     portrait carries a terracotta ring and dot until you answer, on every
     screen.
 
@@ -212,7 +219,9 @@ servers you point it at.
     back. An OpenAI stream can't be resumed: if Android ends the app
     mid-answer that answer is lost and can be asked for again (27). One
     answer at a time per chat; the live reply gives way to its saved copy
-    only once that copy is on screen, so nothing jumps.
+    only once that copy is on screen, so nothing jumps. Amended
+    2026-12-23: the hub also saves and sends, one exchange at a time, so
+    neither leaving nor a double tap loses or repeats a message.
 
 23. **Chats look like chats (2026-12-11).** Decision 11 applied: round
     model portraits (initial and color from the model's name), round
@@ -275,7 +284,9 @@ servers you point it at.
     through a non-exported receiver with an immutable PendingIntent, and
     only when the request has a `request_id`: `approveRequest` answers
     only if that exact request is still the one waiting, so a stale
-    notification can never answer a newer question. If sending fails the
+    notification can never answer a newer question. After the app was
+    ended the receiver waits up to 5 s for that question to come back
+    (2026-12-23). If sending fails the
     notification says so and opens the session.
 
 30. **True black (2026-12-11).** Asked for by the owner for OLED screens:
@@ -382,8 +393,10 @@ servers you point it at.
     share becomes a draft (`cache/share/drafts/<id>.json`, photos
     prepared next to it, decision 37) and opens "Send to…" in the sharing
     app's task, starting this window there so a SlopBuddy open elsewhere
-    keeps its place (`MainActivity` start keys, a window-local flow for
-    `onNewIntent`; notification taps still go app-wide). The screen shows
+    keeps its place (`MainActivity` start keys, a window-local channel
+    for `onNewIntent`, notification taps included since 2026-12-23). Only
+    `content://` streams are read; a `file://` one could name SlopBuddy's
+    own files. The screen shows
     what was shared, then per agent "New session" and its 5 latest visible
     sessions (a server that fails says so; a new session still works),
     then "New chat" and the 5 latest chats. (Chats were offered only for a
@@ -458,7 +471,9 @@ servers you point it at.
     preview reads only that), `config.json`, `chats.json` (JSON, so an
     older backup restores into a newer app) and `photos/<chat>/<name>`
     (names checked: no paths). Readers refuse header settings SlopBuddy
-    never writes, so a crafted file can't demand gigabytes. Weighed with
+    never writes (Argon2 memory above 128 MiB), so a crafted file can't
+    demand gigabytes, and check every id, address and photo name before
+    anything is applied (2026-12-23: a chat id could be `..`). Weighed with
     the owner: age through kage (too young), PBKDF2 (cheap for GPUs),
     Tink (two libraries, Google's); only SlopBuddy reads this format.
     *Making one:* tick what to include; with connections, Android's own
@@ -483,7 +498,9 @@ servers you point it at.
     leave SlopBuddy and the last is a day old: no alarms, no wake-ups
     (28). Files are written as `.partial` and renamed when complete, so a
     sync tool never copies half a file; the newest 7 are kept. A new phone
-    needs one file and the passphrase.
+    needs one file and the passphrase. Amended 2026-12-23: a backup or
+    restore goes on when you leave its screen; one that fails partway
+    never leaves a file that opens; a restore that stops partway says so.
 
 40. **No SlopBuddy server; Converge stays a proxy (2026-12-13).** Chosen
     with the owner after weighing storage in Converge, a SlopBuddy sync
@@ -518,6 +535,17 @@ servers you point it at.
     directly (`openOwnLink`); links from models and agents still go
     through LinkConfirm (18).
 
+42. **Typed secrets and failed sends (2026-12-23).** From a full review.
+    Keys and passphrases being typed live in the screen's ViewModel
+    (`rememberSecretState`), never in saved instance state, which Android
+    writes to disk in the clear; after process death they are typed
+    again. What you confirmed for a backup is kept the same way and is
+    asked again if the app was ended meanwhile. A message that can't be
+    sent goes back into its box with its photos, before anything typed
+    since; Send is off while a message is on its way or photos are being
+    prepared. Sessions and chats share one `MessageBox`. In CI only the
+    release job may write to the repository.
+
 ## Security model
 
 What we protect: the API keys of your agents, the content of your
@@ -541,7 +569,7 @@ sessions, and the actions your agent can take on your behalf.
 | Shared content sent without you seeing it | A share only fills a message box; you press Send (36). |
 | Someone with your unlocked phone exporting keys | A backup with connections needs your fingerprint or screen lock first (39). |
 | A backup file found or leaked | Argon2id and AES-256-GCM under your passphrase; SlopBuddy never stores it; the header holds no content or counts (39). |
-| A crafted or damaged backup | Header settings bounded, photo names checked, the whole file authenticated before anything changes, nothing deleted (39). |
+| A crafted or damaged backup | Header settings bounded, ids, addresses and photo names checked, the whole file authenticated before anything changes, nothing deleted (39). |
 | Photo location or camera details leaking to the server | Every photo is saved again from pixels, which drops all metadata; picked through the photo picker, so the app sees no other photos (37). |
 | A removed chat server's key lingering | Key erased and client dropped; every request checks the server still exists (20). |
 

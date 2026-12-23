@@ -4,6 +4,7 @@
 package com.xblackbytesx.slopbuddy.data
 
 import android.content.Context
+import androidx.core.content.edit
 import com.xblackbytesx.slopbuddy.ui.theme.Space
 import com.xblackbytesx.slopbuddy.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,13 +23,13 @@ class Prefs(context: Context) {
     val trueBlack: StateFlow<Boolean> = _trueBlack.asStateFlow()
 
     fun setTrueBlack(on: Boolean) {
-        sp.edit().putBoolean(TRUE_BLACK, on).apply()
+        sp.edit { putBoolean(TRUE_BLACK, on) }
         _trueBlack.value = on
     }
 
     var lastSpace: Space
         get() = enumOr(sp.getString(SPACE, null), Space.AGENTS)
-        set(value) = sp.edit().putString(SPACE, value.name).apply()
+        set(value) = sp.edit { putString(SPACE, value.name) }
 
     /** The model the last new chat used, offered first for the next one. Ids only, no content. */
     var lastChat: LastChat?
@@ -39,7 +40,7 @@ class Prefs(context: Context) {
             return LastChat(server, model, sp.getString(CHAT_TITLE, null), ctx)
         }
         set(value) {
-            sp.edit().apply {
+            sp.edit {
                 if (value == null) {
                     remove(CHAT_SERVER); remove(CHAT_MODEL); remove(CHAT_TITLE); remove(CHAT_CONTEXT)
                 } else {
@@ -48,16 +49,16 @@ class Prefs(context: Context) {
                     putString(CHAT_TITLE, value.title)
                     putInt(CHAT_CONTEXT, value.contextLength ?: -1)
                 }
-            }.apply()
+            }
         }
 
     /** Whether SlopBuddy already asked for notifications once (decision 28). */
     var notificationsAsked: Boolean
         get() = sp.getBoolean(NOTIFY_ASKED, false)
-        set(value) = sp.edit().putBoolean(NOTIFY_ASKED, value).apply()
+        set(value) = sp.edit { putBoolean(NOTIFY_ASKED, value) }
 
     fun setTheme(mode: ThemeMode) {
-        sp.edit().putString(THEME, mode.name).apply()
+        sp.edit { putString(THEME, mode.name) }
         _theme.value = mode
     }
 

@@ -16,18 +16,26 @@ import com.xblackbytesx.slopbuddy.data.chat.MessageRow
 import com.xblackbytesx.slopbuddy.data.chat.PhotoRow
 import com.xblackbytesx.slopbuddy.protocol.hermes.RunModel
 import com.xblackbytesx.slopbuddy.ui.theme.ThemeMode
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Base64
 import java.util.UUID
 import java.util.zip.ZipEntry
+import java.util.zip.ZipException
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** What a backup can hold; restored separately or together (decision 39). */
 enum class Section { CONFIG, CHATS }
@@ -118,13 +126,17 @@ class Backups(
     private val prefs: Prefs,
     private val chats: () -> ChatStore,
     private val openKey: (sealed: ByteArray, aad: String) -> String,
-    private val forgetAgent: (String) -> Unit,
-    private val forgetServer: (String) -> Unit,
     private val staging: File,
     private val appVersion: String,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    suspend fun write(out: OutputStream, key: BackupCrypto.MasterKey, include: Set<Section>): Manifest = withContext(Dispatchers.IO) {
+    /**
+     * Writes a whole backup and closes [out]. If anything fails the last
+     * chunk is never sealed, so what is there can't be mistaken for one.
+     */
+    suspend fun write(out: OutputStream, key: BackupCrypto.MasterKey, include: Set<Section>): Manifest = withContext(Dispatchers.IO) { out.use { writeTo(it, key, include) } }
+
+    private suspend fun writeTo(out: OutputStream, key: BackupCrypto.MasterKey, include: Set<Section>): Manifest {
         require(include.isNotEmpty())
         agents.load()
         servers.load()
@@ -150,7 +162,8 @@ class Backups(
             config = config?.let { ConfigSummary(it.agents.size, it.servers.size) },
             chats = chatList?.let { list -> ChatsSummary(list.size, list.sumOf { it.messages.size }, list.sumOf { c -> c.messages.sumOf { it.photos.size } }) },
         )
-        ZipOutputStream(BackupCrypto.encrypt(out, key)).use { zip ->
+        val sealed = BackupCrypto.encrypt(out, key)
+        ZipOutputStream(sealed).let { zip ->
             zip.entry("manifest.json", json.encodeToString(Manifest.serializer(), manifest).encodeToByteArray())
             config?.let { zip.entry("config.json", json.encodeToString(ConfigOut.serializer(), it).encodeToByteArray()) }
             chatList?.let { zip.entry("chats.json", json.encodeToString(chatsSerializer, it).encodeToByteArray()) }
@@ -164,8 +177,10 @@ class Backups(
                     }
                 }
             }
+            zip.finish()
         }
-        manifest
+        sealed.close()
+        return manifest
     }
 
     private suspend fun configOut(): ConfigOut = ConfigOut(
@@ -190,9 +205,9 @@ class Backups(
                 val first = zip.nextEntry ?: throw BackupError.Damaged()
                 if (first.name != "manifest.json") throw BackupError.Damaged()
                 Preview(json.decodeFromString(Manifest.serializer(), zip.readLimited(64 * 1024).decodeToString()), key)
-            } catch (e: java.util.zip.ZipException) {
+            } catch (e: ZipException) {
                 throw BackupError.Damaged()
-            } catch (e: kotlinx.serialization.SerializationException) {
+            } catch (e: SerializationException) {
                 throw BackupError.Damaged()
             }
         }
@@ -233,31 +248,55 @@ class Backups(
                     }
                     // Read to the very end, so the last chunk is checked before anything is applied.
                     val rest = ByteArray(8192)
-                    while (plain.read(rest) != -1) Unit
+                    while (plain.read(rest) != -1) { /* checked by reading */ }
                 } catch (e: BackupError.WrongPassphrase) {
                     throw BackupError.Damaged()
-                } catch (e: java.util.zip.ZipException) {
+                } catch (e: ZipException) {
                     throw BackupError.Damaged()
-                } catch (e: kotlinx.serialization.SerializationException) {
+                } catch (e: SerializationException) {
                     throw BackupError.Damaged()
                 }
             }
-            var result = Restored()
-            if (Section.CONFIG in sections) config?.let { c -> result = applyConfig(c) }
-            if (Section.CHATS in sections) chatList?.let { list -> result = applyChats(list, stage, result) }
-            result
+            config?.let(::check)
+            chatList?.let(::check)
+            try {
+                var result = Restored()
+                if (Section.CONFIG in sections) config?.let { c -> result = applyConfig(c) }
+                if (Section.CHATS in sections) chatList?.let { list -> result = applyChats(list, stage, result) }
+                result
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw RestoreInterrupted(e)
+            }
         } finally {
             stage.deleteRecursively()
         }
+    }
+
+    /**
+     * Ids become folder and map names, and `..` as a chat id would once have
+     * reached outside the photo folder. The passphrase proves who could write
+     * the file, not that they meant well: a backup can be handed to you.
+     */
+    private fun check(list: List<ChatOut>) {
+        val sound = list.all { c -> ID.matches(c.id) && c.messages.all { m -> m.photos.all { PHOTO_NAME.matches(it.name) } } }
+        if (!sound || list.distinctBy { it.id }.size != list.size) throw BackupError.Damaged()
+    }
+
+    private fun check(c: ConfigOut) {
+        val ids = c.agents.map { it.id } + c.servers.map { it.id }
+        val addresses = c.agents.map { it.baseUrl } + c.servers.map { it.baseUrl }
+        val sound = ids.all(ID::matches) && ids.distinct().size == ids.size && addresses.all { it.toHttpUrlOrNull() != null } &&
+            c.agents.all { it.hue in 0 until AgentStore.HUES }
+        if (!sound) throw BackupError.Damaged()
     }
 
     private suspend fun applyConfig(c: ConfigOut): Restored {
         agents.load()
         servers.load()
         agents.restore(c.agents.map { a -> Agent(a.id, a.name, a.baseUrl, a.profile, sealedKey = "", hue = a.hue, createdAt = a.createdAt) to a.key })
-        c.agents.forEach { forgetAgent(it.id) }
         servers.restore(c.servers.map { s -> ChatServer(s.id, s.name, s.kind, s.baseUrl, sealedKey = null, createdAt = s.createdAt) to s.key })
-        c.servers.forEach { forgetServer(it.id) }
         sessionModels.putAll(c.sessionModels)
         c.theme?.let { name -> runCatching { ThemeMode.valueOf(name) }.getOrNull()?.let(prefs::setTheme) }
         prefs.setTrueBlack(c.trueBlack)
@@ -290,13 +329,17 @@ class Backups(
     companion object {
         private const val MAX_ENTRIES = 200_000
         /** No path tricks: a chat id and a plain file name, nothing else. */
-        private val PHOTO = Regex("^photos/[A-Za-z0-9-]{1,64}/[A-Za-z0-9_-]{1,128}\\.(jpg|jpeg|png|gif|webp)$")
+        private const val ID_CHARS = "[A-Za-z0-9-]{1,64}"
+        private const val PHOTO_CHARS = "[A-Za-z0-9_-]{1,128}\\.(jpg|jpeg|png|gif|webp)"
+        private val ID = Regex(ID_CHARS)
+        private val PHOTO_NAME = Regex(PHOTO_CHARS)
+        private val PHOTO = Regex("photos/$ID_CHARS/$PHOTO_CHARS")
         private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-        private val chatsSerializer = kotlinx.serialization.builtins.ListSerializer(ChatOut.serializer())
+        private val chatsSerializer = ListSerializer(ChatOut.serializer())
 
         /** `slopbuddy-2026-12-13.slopbak`, the name offered when saving. */
         fun fileName(now: Long, auto: Boolean = false): String {
-            val t = java.time.Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault())
+            val t = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault())
             val day = "%04d-%02d-%02d".format(t.year, t.monthValue, t.dayOfMonth)
             return if (auto) "slopbuddy-auto-$day-%02d%02d%02d.slopbak".format(t.hour, t.minute, t.second) else "slopbuddy-$day.slopbak"
         }
@@ -308,7 +351,7 @@ class Backups(
         }
 
         private fun InputStream.readLimited(max: Int): ByteArray {
-            val out = java.io.ByteArrayOutputStream()
+            val out = ByteArrayOutputStream()
             copyLimited(out, max.toLong())
             return out.toByteArray()
         }

@@ -32,6 +32,9 @@ sealed class BackupError(message: String) : IOException(message) {
     class Damaged : BackupError("damaged or cut short")
 }
 
+/** The file was fine, but saving what it held failed partway (a full disk, a locked phone). Restoring again picks up the rest. */
+class RestoreInterrupted(cause: Throwable) : IOException("restore stopped partway", cause)
+
 /** Argon2id cost: 64 MiB, three passes, one lane (decision 39). Tests use less. */
 data class KdfParams(val memoryKiB: Int = 65_536, val iterations: Int = 3, val parallelism: Int = 1)
 
@@ -61,6 +64,8 @@ object BackupCrypto {
     private const val KDF_ARGON2ID = 1
     const val CHUNK = 64 * 1024
     private const val TAG = 16
+    /** Twice what SlopBuddy writes; an app's heap has no room for much more. */
+    private const val MAX_MEMORY_KIB = 131_072
     private val random = SecureRandom()
 
     class Header(val params: KdfParams, val argonSalt: ByteArray, val fileSalt: ByteArray) {
@@ -113,14 +118,14 @@ object BackupCrypto {
         return SecretKeySpec(out, "AES")
     }
 
-    /** Writes the header, then encrypts everything written; [OutputStream.close] seals the last chunk. */
+    /** Writes the header, then encrypts everything written; [OutputStream.close] seals the last chunk, so close only a complete file. */
     fun encrypt(out: OutputStream, master: MasterKey): OutputStream {
         val header = Header(master.params, master.salt, newSalt())
         out.write(header.bytes)
         return EncryptingStream(out, fileKey(master, header), header.bytes)
     }
 
-    /** Reads and checks the header; refuses settings no SlopBuddy writes, so a crafted file can't demand gigabytes. */
+    /** Reads and checks the header; refuses settings no SlopBuddy writes, so a crafted file can't use up the app's memory. */
     fun readHeader(input: InputStream): Header {
         val d = DataInputStream(input)
         val magic = ByteArray(MAGIC.size)
@@ -131,7 +136,7 @@ object BackupCrypto {
             if (version > VERSION) throw BackupError.TooNew()
             if (version != VERSION || d.readUnsignedByte() != KDF_ARGON2ID) throw BackupError.NotABackup()
             val params = KdfParams(d.readInt(), d.readInt(), d.readUnsignedByte())
-            if (params.memoryKiB !in 8_192..1_048_576 || params.iterations !in 1..10 || params.parallelism !in 1..4) throw BackupError.NotABackup()
+            if (params.memoryKiB !in 8_192..MAX_MEMORY_KIB || params.iterations !in 1..10 || params.parallelism !in 1..4) throw BackupError.NotABackup()
             val argonSalt = ByteArray(16).also(d::readFully)
             val fileSalt = ByteArray(16).also(d::readFully)
             return Header(params, argonSalt, fileSalt)

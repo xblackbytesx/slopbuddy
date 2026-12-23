@@ -5,10 +5,21 @@ package com.xblackbytesx.slopbuddy.protocol
 
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Call
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Response
@@ -57,16 +68,73 @@ object Wire {
         .callTimeout(0, TimeUnit.SECONDS)
         .build()
 
-    /** Maps a non-2xx response (body not yet read) to a [WireError] and closes it. */
-    fun errorFor(response: Response): WireError = response.use {
-        val text = runCatching { it.body.string().take(4096) }.getOrDefault("")
+    /**
+     * Runs [call] and hands a successful answer to [read]; every failure is
+     * a [WireError]. Blocks, so call it on [Dispatchers.IO].
+     *
+     * Cancelling closes the socket at once. A blocked read doesn't notice
+     * cancellation by itself: without this, stopping an answer whose model is
+     * still loading would hang until the read timeout.
+     */
+    suspend fun <T> exchange(call: Call, read: suspend (Response) -> T): T = coroutineScope {
+        val open = AtomicBoolean(true)
+        val hangUp = launch(Dispatchers.IO, CoroutineStart.UNDISPATCHED) {
+            try {
+                awaitCancellation()
+            } finally {
+                if (open.get()) call.cancel()
+            }
+        }
+        try {
+            call.execute().use { response ->
+                if (!response.isSuccessful) throw errorFor(response)
+                read(response)
+            }
+        } catch (e: IOException) {
+            // Closed by the cancellation above: that is a cancellation, not a network problem.
+            ensureActive()
+            throw e as? WireError ?: WireError.Unreachable(e)
+        } finally {
+            open.set(false)
+            hangUp.cancel()
+        }
+    }
+
+    /**
+     * The server-sent events of [call], started on collection. Ends after
+     * the event [isLast] picks or when the server closes the stream; a
+     * dropped connection throws a [WireError]. [onOpen] runs once the server
+     * has accepted the stream, before the first event.
+     */
+    fun events(call: () -> Call, onOpen: () -> Unit = {}, isLast: (SseEvent) -> Boolean = { false }): Flow<SseEvent> = flow {
+        exchange(call()) { response ->
+            onOpen()
+            val reader = SseReader(response.body.source())
+            while (true) {
+                val event = reader.next() ?: break
+                if (isLast(event)) break
+                emit(event)
+            }
+        }
+    }.flowOn(Dispatchers.IO)
+
+    /** Decodes an answer; anything of another shape is a [WireError.Protocol] saying [problem]. */
+    inline fun <reified T> decode(text: String, problem: String): T = try {
+        json.decodeFromString<T>(text)
+    } catch (e: IllegalArgumentException) {
+        throw WireError.Protocol(problem, e)
+    }
+
+    /** Maps a non-2xx response (body not yet read) to a [WireError]. */
+    private fun errorFor(response: Response): WireError {
+        val text = runCatching { response.peekBody(MAX_ERROR_BYTES).string() }.getOrDefault("")
         val (code, message) = parseError(text)
-        val msg = message ?: "HTTP ${it.code}"
-        when (it.code) {
-            301, 302, 303, 307, 308 -> WireError.Redirected(it.header("Location"))
-            401, 403 -> WireError.Unauthorized(it.code, msg)
+        val msg = message ?: "HTTP ${response.code}"
+        return when (response.code) {
+            301, 302, 303, 307, 308 -> WireError.Redirected(response.header("Location"))
+            401, 403 -> WireError.Unauthorized(response.code, msg)
             404 -> WireError.NotFound(msg)
-            else -> WireError.Server(it.code, code, msg)
+            else -> WireError.Server(response.code, code, msg)
         }
     }
 
@@ -75,11 +143,15 @@ object Wire {
         val obj = json.parseToJsonElement(text) as JsonObject
         val err = obj["error"]
         if (err is JsonObject) {
-            err["code"]?.jsonPrimitive?.contentOrNull to err["message"]?.jsonPrimitive?.contentOrNull
+            err.text("code") to err.text("message")
         } else {
-            null to (err?.jsonPrimitive?.contentOrNull ?: obj["detail"]?.jsonPrimitive?.contentOrNull)
+            null to (obj.text("error") ?: obj.text("detail"))
         }
     }.getOrDefault(null to null)
+
+    private fun JsonObject.text(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
+
+    private const val MAX_ERROR_BYTES = 64L * 1024
 }
 
 /**

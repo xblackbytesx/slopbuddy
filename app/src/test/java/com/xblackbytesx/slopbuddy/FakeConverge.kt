@@ -15,6 +15,7 @@ import mockwebserver3.RecordedRequest
  * reasoning and usage, or (not streaming) returns a short title.
  * The model "slow" streams forever, a word at a time, for stopping.
  * The model "broken" fails mid-answer with an error chunk.
+ * The model "silent" takes the request and says nothing for a minute.
  */
 class FakeConverge(private val key: String = "converge-key") : Dispatcher() {
     /** Request bodies of every chat completion, in order. */
@@ -32,6 +33,7 @@ class FakeConverge(private val key: String = "converge-key") : Dispatcher() {
                 when {
                     "\"stream\":false" in body || "\"stream\"" !in body -> json(TITLE)
                     "\"model\":\"slow\"" in body -> slow()
+                    "\"model\":\"silent\"" in body -> sse(ANSWER).newBuilder().headersDelay(60, TimeUnit.SECONDS).build()
                     "\"model\":\"broken\"" in body -> sse(BROKEN)
                     else -> sse(ANSWER)
                 }

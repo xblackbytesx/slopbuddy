@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.xblackbytesx.slopbuddy.AppGraph
 import com.xblackbytesx.slopbuddy.ui.LocalNav
@@ -59,6 +60,7 @@ import com.xblackbytesx.slopbuddy.ui.chats.ChatsHome
 import com.xblackbytesx.slopbuddy.ui.common.TopBar
 import com.xblackbytesx.slopbuddy.ui.theme.Motion
 import com.xblackbytesx.slopbuddy.ui.theme.Slop
+import com.xblackbytesx.slopbuddy.ui.theme.SlopShapes
 import com.xblackbytesx.slopbuddy.ui.theme.Space
 import com.xblackbytesx.slopbuddy.ui.theme.SpaceTheme
 
@@ -116,7 +118,8 @@ fun SpaceSwitch(space: Space, onChange: (Space) -> Unit, modifier: Modifier = Mo
     val segment = 118.dp
     val height = 48.dp
     val pad = 4.dp
-    val x by animateDpAsState(if (agents) 0.dp else segment, Motion.settle(), label = "x")
+    // Read while placing, so sliding never recomposes.
+    val x = animateDpAsState(if (agents) 0.dp else segment, Motion.settle(), label = "x")
     val corner by animateDpAsState(if (agents) 14.dp else (height - pad * 2) / 2, Motion.settle(), label = "corner")
     val indicator by animateColorAsState(if (agents) p.agent else p.chat, Motion.gentle(), label = "indicator")
     Box(
@@ -131,7 +134,7 @@ fun SpaceSwitch(space: Space, onChange: (Space) -> Unit, modifier: Modifier = Mo
     ) {
         Box(
             Modifier
-                .offset(x = x)
+                .offset { IntOffset(x.value.roundToPx(), 0) }
                 .width(segment)
                 .fillMaxHeight()
                 .clip(RoundedCornerShape(corner))
@@ -172,6 +175,6 @@ fun SpaceSwitch(space: Space, onChange: (Space) -> Unit, modifier: Modifier = Mo
 /** A tiny squircle for agents, a tiny circle for chats. */
 @Composable
 private fun SpaceGlyph(space: Space, color: Color) {
-    val shape = if (space == Space.AGENTS) com.xblackbytesx.slopbuddy.ui.theme.SlopShapes.portrait else RoundedCornerShape(50)
+    val shape = if (space == Space.AGENTS) SlopShapes.portrait else RoundedCornerShape(50)
     Box(Modifier.size(10.dp).clip(shape).background(color))
 }

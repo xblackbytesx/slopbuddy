@@ -21,9 +21,15 @@ import com.xblackbytesx.slopbuddy.ui.theme.ThemeMode
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.io.OutputStream
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -43,8 +49,10 @@ import org.robolectric.annotation.Config
 
 /** Bound to its owner like the real SecretBox: opening with another id fails. */
 private class PhoneCodec(private val phone: String) : SecretCodec {
+    var locked = false
     override fun seal(plain: ByteArray, aad: String) = "$phone|$aad|".toByteArray() + plain
     override fun open(sealed: ByteArray, aad: String): ByteArray {
+        if (locked) throw SecretUnavailable("locked", temporary = true)
         val prefix = "$phone|$aad|".toByteArray()
         if (!sealed.copyOfRange(0, minOf(prefix.size, sealed.size)).contentEquals(prefix)) throw SecretUnavailable("wrong owner")
         return sealed.copyOfRange(prefix.size, sealed.size)
@@ -61,14 +69,25 @@ private class Phone(root: File, name: String) {
     val prefs = Prefs(RuntimeEnvironment.getApplication())
     val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), ChatDb::class.java).allowMainThreadQueries().build()
     val chats = ChatStore(db, File(dir, "chat-photos"))
-    val forgotten = mutableListOf<String>()
     val backups = Backups(
         agents, servers, models, prefs, { chats },
         openKey = { sealed, aad -> codec.open(sealed, aad).decodeToString() },
-        forgetAgent = { forgotten += it }, forgetServer = { forgotten += it },
         staging = File(dir, "cache"), appVersion = "0.2.0", clock = { 1_765_000_000_000 },
     )
     fun key(sealed: String, id: String) = codec.open(Base64.getDecoder().decode(sealed), id).decodeToString()
+}
+
+/** A plain directory in place of the folder you pick. */
+private class FileFolder(private val dir: File) : BackupFolder {
+    override fun create(name: String): OutputStream {
+        dir.mkdirs()
+        return File(dir, "$name.partial").outputStream()
+    }
+    override fun commit(name: String) {
+        if (!File(dir, "$name.partial").renameTo(File(dir, name))) throw IOException("rename failed")
+    }
+    override fun names(): List<String> = dir.list()?.toList().orEmpty()
+    override fun delete(name: String) { File(dir, name).delete() }
 }
 
 /** Decision 39: the file format and what a restore does. */
@@ -138,6 +157,10 @@ class BackupTest {
         val file = sealed(byteArrayOf(1, 2, 3))
         val greedy = file.copyOf().also { it[10] = 0x7F } // memory KiB, high byte
         assertThrows(BackupError.NotABackup::class.java) { BackupCrypto.readHeader(ByteArrayInputStream(greedy)) }
+        for ((memory, fine) in listOf(128 * 1024 to true, 128 * 1024 + 1 to false)) {
+            val header = BackupCrypto.Header(KdfParams(memory, 3, 1), ByteArray(16), ByteArray(16)).bytes
+            assertEquals("$memory KiB", fine, runCatching { BackupCrypto.readHeader(ByteArrayInputStream(header)) }.isSuccess)
+        }
         val key = BackupCrypto.derive("pass phrase here", fast)
         val a = ByteArrayOutputStream().also { o -> BackupCrypto.encrypt(o, key).use { it.write(ByteArray(64)) } }.toByteArray()
         val b = ByteArrayOutputStream().also { o -> BackupCrypto.encrypt(o, key).use { it.write(ByteArray(64)) } }.toByteArray()
@@ -178,7 +201,6 @@ class BackupTest {
         assertEquals("server-secret", new.key(new.servers.find(serverId)!!.sealedKey!!, serverId))
         assertEquals(RunModel("claude-sonnet-5.5", "openrouter"), new.models.get(agentId, "s1"))
         assertEquals(ThemeMode.DARK, new.prefs.theme.value)
-        assertTrue("cached clients with old keys are dropped", agentId in new.forgotten && serverId in new.forgotten)
         assertTrue("no chats were asked for", new.chats.everything().isEmpty())
     }
 
@@ -213,6 +235,70 @@ class BackupTest {
         assertTrue(new.agents.agents.value!!.isEmpty())
         assertTrue(new.chats.everything().isEmpty())
         assertThrows(BackupError.WrongPassphrase::class.java) { runBlocking { new.backups.preview(ByteArrayInputStream(file), "six random words in a raw") } }
+    }
+
+    /** A backup can be handed to you: whoever wrote it knows the passphrase, and may mean harm. */
+    @Test fun `a chat id or photo name can't reach outside the photo folder`(): Unit = runBlocking {
+        fun crafted(id: String, photo: String): ByteArray {
+            val chat = ChatOut(
+                id, "s", "m", null, "t", true, 1, 1, null, null,
+                listOf(MessageOut("user", "hi", createdAt = 1, photos = listOf(PhotoOut(photo, "image/jpeg", 1, 1)))),
+            )
+            val zip = ByteArrayOutputStream()
+            ZipOutputStream(zip).use { z ->
+                z.putNextEntry(ZipEntry("manifest.json"))
+                z.write(Json.encodeToString(Manifest.serializer(), Manifest(BackupCrypto.VERSION, "0", 0, null, ChatsSummary(1, 1, 1))).encodeToByteArray())
+                z.putNextEntry(ZipEntry("chats.json"))
+                z.write(Json.encodeToString(ListSerializer(ChatOut.serializer()), listOf(chat)).encodeToByteArray())
+            }
+            return sealed(zip.toByteArray())
+        }
+        suspend fun restore(file: ByteArray): Restored {
+            val key = new.backups.preview(ByteArrayInputStream(file), "correct horse battery staple").key
+            return new.backups.restore(ByteArrayInputStream(file), key, setOf(Section.CHATS))
+        }
+        for ((id, photo) in listOf(".." to "a.jpg", "a/b" to "a.jpg", "c1" to "../a.jpg", "" to "a.jpg")) {
+            assertThrows("$id $photo", BackupError.Damaged::class.java) { runBlocking { restore(crafted(id, photo)) } }
+        }
+        assertTrue(new.chats.everything().isEmpty())
+        assertEquals("an ordinary one restores", 1, restore(crafted("c1", "a.jpg")).chats)
+    }
+
+    @Test fun `a backup that couldn't be finished never opens`(): Unit = runBlocking {
+        val (_, _, chat) = seed()
+        val random = SecureRandom()
+        // Words that don't compress, so the file spans many chunks.
+        old.chats.addYours(chat, Base64.getEncoder().encodeToString(ByteArray(400_000).also(random::nextBytes)))
+        val kept = ByteArrayOutputStream()
+        var closed = false
+        val full = object : OutputStream() {
+            override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                if (kept.size() > 150_000) throw IOException("no space left")
+                kept.write(b, off, len)
+            }
+            override fun close() { closed = true }
+        }
+        assertThrows(IOException::class.java) { runBlocking { old.backups.write(full, BackupCrypto.derive("six random words in a row", fast), setOf(Section.CHATS)) } }
+        assertTrue("closed", closed)
+        assertTrue(kept.size() > 100_000)
+        assertThrows(BackupError.Damaged::class.java) { opened(kept.toByteArray(), "six random words in a row") }
+    }
+
+    @Test fun `an automatic backup skips a locked phone without complaint`(): Unit = runBlocking {
+        seed()
+        var now = 1_765_000_000_000L
+        val folder = File(tmp.root, "Locked")
+        val auto = AutoBackup(old.dir, old.codec, old.backups, { FileFolder(folder) }, { "Locked" }, {}, clock = { now })
+        auto.setUp(Uri.parse("content://tree/Locked"), "six random words in a row", fast)
+        now += AutoBackup.DAY
+        old.codec.locked = true
+        auto.runIfDue()
+        assertEquals(1, folder.list()!!.size)
+        assertNull(auto.state.value.problem)
+        old.codec.locked = false
+        auto.runIfDue()
+        assertEquals("the next time makes up for it", 2, folder.list()!!.size)
     }
 
     @Test fun `a backup of only chats holds no keys`(): Unit = runBlocking {

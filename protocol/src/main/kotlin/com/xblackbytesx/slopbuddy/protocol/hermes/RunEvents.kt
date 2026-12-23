@@ -30,14 +30,13 @@ object RunEvents {
                 callId = obj.str("tool_call_id"),
             )
             "approval.request" -> RunEvent.ApprovalRequested(seq, approvalOf(obj))
-            "approval.responded" -> RunEvent.ApprovalResolved(seq, obj.str("choice"), obj.str("request_id"))
+            "approval.responded" -> RunEvent.ApprovalResolved(seq, obj.str("request_id"))
             "run.completed" -> RunEvent.Completed(seq, obj.str("output"))
             "run.failed" -> RunEvent.Failed(seq, obj.str("error"))
-            "run.cancelled" -> RunEvent.Cancelled(seq, interrupted = false)
-            "run.interrupted" -> RunEvent.Cancelled(seq, interrupted = true)
+            "run.cancelled", "run.interrupted" -> RunEvent.Cancelled(seq)
             "run.queued", "run.started", "run.steered", "run.stopping" -> RunEvent.Status(seq, name)
             "replay.truncated" -> RunEvent.ReplayTruncated(seq)
-            else -> RunEvent.Unknown(seq, name, obj)
+            else -> RunEvent.Unknown(seq, name)
         }
     }
 

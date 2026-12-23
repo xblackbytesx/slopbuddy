@@ -54,7 +54,7 @@ import com.xblackbytesx.slopbuddy.ui.theme.SlopShapes
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ModelPicker(graph: AppGraph, current: ModelChoice?, onPick: (ModelChoice) -> Unit, onDismiss: () -> Unit) {
+fun ModelPicker(graph: AppGraph, current: ModelChoice?, onPick: (ModelChoice) -> Unit, onAddServer: () -> Unit, onDismiss: () -> Unit) {
     val servers by graph.servers.servers.collectAsStateWithLifecycle()
     val catalog by graph.chatHub.models.collectAsStateWithLifecycle(emptyMap())
     val errors = remember { mutableStateMapOf<String, String>() }
@@ -82,6 +82,14 @@ fun ModelPicker(graph: AppGraph, current: ModelChoice?, onPick: (ModelChoice) ->
                     color = Slop.palette.ink,
                     modifier = Modifier.padding(start = 8.dp, bottom = 8.dp),
                 )
+            }
+            if (servers?.isEmpty() == true) {
+                item(key = "none") {
+                    Column(Modifier.padding(horizontal = 8.dp)) {
+                        Text("Models come from a chat server, and there is none yet.", style = MaterialTheme.typography.bodyMedium, color = Slop.palette.inkMuted)
+                        TextButton(onClick = onAddServer) { Text("Add a server") }
+                    }
+                }
             }
             for (server in list) {
                 val models = catalog[server.id]

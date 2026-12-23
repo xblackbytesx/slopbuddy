@@ -3,30 +3,8 @@
 
 package com.xblackbytesx.slopbuddy.ui.chats
 
-import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.rounded.AddPhotoAlternate
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.TextButton
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.text.style.TextAlign
-import com.xblackbytesx.slopbuddy.data.chat.PhotoRow
-import com.xblackbytesx.slopbuddy.data.chat.PhotoWindow
-import com.xblackbytesx.slopbuddy.protocol.hermes.RunImage
-import com.xblackbytesx.slopbuddy.ui.common.PhotoStrip
-import com.xblackbytesx.slopbuddy.ui.common.PhotoThumb
 import android.content.ClipData
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.togetherWith
+import android.net.Uri
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -35,13 +13,14 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -53,8 +32,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -66,17 +44,19 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -84,18 +64,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -106,12 +87,21 @@ import com.xblackbytesx.slopbuddy.chats.Reply
 import com.xblackbytesx.slopbuddy.chats.ReplyPhase
 import com.xblackbytesx.slopbuddy.data.chat.ChatRow
 import com.xblackbytesx.slopbuddy.data.chat.MessageRow
+import com.xblackbytesx.slopbuddy.data.chat.PhotoRow
+import com.xblackbytesx.slopbuddy.data.chat.PhotoWindow
 import com.xblackbytesx.slopbuddy.protocol.openai.ChatMessage
+import com.xblackbytesx.slopbuddy.ui.AddServerKey
+import com.xblackbytesx.slopbuddy.ui.LocalNav
 import com.xblackbytesx.slopbuddy.ui.agents.ThinkingPart
 import com.xblackbytesx.slopbuddy.ui.agents.WorkingDots
-import com.xblackbytesx.slopbuddy.ui.common.TopBar
+import com.xblackbytesx.slopbuddy.ui.common.BoxAction
+import com.xblackbytesx.slopbuddy.ui.common.BoxLook
+import com.xblackbytesx.slopbuddy.ui.common.FillOnce
 import com.xblackbytesx.slopbuddy.ui.common.FollowBottom
-import androidx.compose.runtime.mutableIntStateOf
+import com.xblackbytesx.slopbuddy.ui.common.MessageBox
+import com.xblackbytesx.slopbuddy.ui.common.PhotoStrip
+import com.xblackbytesx.slopbuddy.ui.common.PhotoThumb
+import com.xblackbytesx.slopbuddy.ui.common.TopBar
 import com.xblackbytesx.slopbuddy.ui.common.rememberNotificationAsk
 import com.xblackbytesx.slopbuddy.ui.markdown.LinkConfirm
 import com.xblackbytesx.slopbuddy.ui.markdown.LinkHandler
@@ -142,19 +132,15 @@ fun ChatScreen(graph: AppGraph, chatId: String?, draftId: String? = null) {
     val reply by vm.reply.collectAsStateWithLifecycle()
     val pending by vm.pending.collectAsStateWithLifecycle()
     val id by vm.id.collectAsStateWithLifecycle()
+    val sending by vm.sending.collectAsStateWithLifecycle()
+    val nav = LocalNav.current
     var picking by rememberSaveable { mutableStateOf(false) }
     var linkToConfirm by remember { mutableStateOf<String?>(null) }
     val askNotifications = rememberNotificationAsk(graph.prefs)
     var sent by rememberSaveable { mutableIntStateOf(0) }
     var editing by rememberSaveable { mutableStateOf(false) }
     val field = rememberTextFieldState()
-    // A share's text arrives once (decision 36), into the box, to edit before sending.
-    LaunchedEffect(draftText) {
-        draftText?.let {
-            field.setTextAndPlaceCursorAtEnd(it)
-            vm.draftShown()
-        }
-    }
+    FillOnce(field, draftText, vm::draftShown)
 
     val current: ModelChoice? = chat?.let { ModelChoice(it.serverId, it.model, it.modelTitle, it.contextLength) } ?: pending
     val modelName = current?.let { displayName(it.model, it.title) }
@@ -164,7 +150,7 @@ fun ChatScreen(graph: AppGraph, chatId: String?, draftId: String? = null) {
     val share = chat?.let { contextShare(it) }
 
     // A new chat without a model to start with: offer the picker right away.
-    LaunchedEffect(chatId) { if (chatId == null && pending == null) picking = true }
+    LaunchedEffect(id) { if (id == null && vm.needsModel()) picking = true }
 
     CompositionLocalProvider(LocalLinkHandler provides LinkHandler { linkToConfirm = it }) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
@@ -206,6 +192,7 @@ fun ChatScreen(graph: AppGraph, chatId: String?, draftId: String? = null) {
                 field = field,
                 writing = writing,
                 editing = editing,
+                sending = sending,
                 enabled = current != null,
                 modelName = modelName,
                 photos = attached.map { it.path },
@@ -215,6 +202,7 @@ fun ChatScreen(graph: AppGraph, chatId: String?, draftId: String? = null) {
                 onRemovePhoto = { i -> attached.getOrNull(i)?.let(vm::removePhoto) },
                 onSend = { text ->
                     askNotifications()
+                    vm.problemShown()
                     sent++
                     if (editing) {
                         editing = false
@@ -233,7 +221,13 @@ fun ChatScreen(graph: AppGraph, chatId: String?, draftId: String? = null) {
     }
 
     if (picking) {
-        ModelPicker(graph, current, onPick = { vm.pick(it); picking = false }, onDismiss = { picking = false })
+        ModelPicker(
+            graph,
+            current,
+            onPick = { vm.pick(it); picking = false },
+            onAddServer = { picking = false; nav.go(AddServerKey) },
+            onDismiss = { picking = false },
+        )
     }
     linkToConfirm?.let { url -> LinkConfirm(url) { linkToConfirm = null } }
 }
@@ -529,6 +523,7 @@ private fun Composer(
     field: TextFieldState,
     writing: Boolean,
     editing: Boolean,
+    sending: Boolean,
     enabled: Boolean,
     modelName: String?,
     photos: List<String>,
@@ -541,14 +536,9 @@ private fun Composer(
     onCancelEdit: () -> Unit,
 ) {
     val p = Slop.palette
-    val haptics = LocalHapticFeedback.current
-    // Android's photo picker: no permission, and only the photos you choose reach the app (decision 38).
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(RunImage.MAX_PER_MESSAGE)) { uris ->
-        if (uris.isNotEmpty()) onAddPhotos(uris)
-    }
-    // Editing changes the words only; photos go with a new message.
-    val canAttach = enabled && !editing && !writing
-    val hasText = field.text.isNotBlank() || (canAttach && photos.isNotEmpty() && preparing == 0)
+    // Editing changes the words only; photos go with a new message, all of them.
+    val canSend = enabled && !sending &&
+        if (editing) field.text.isNotBlank() else preparing == 0 && (field.text.isNotBlank() || photos.isNotEmpty())
     Column {
         if (problem != null) {
             Text(problem, style = MaterialTheme.typography.bodySmall, color = p.attention, modifier = Modifier.padding(horizontal = 24.dp, vertical = 2.dp))
@@ -562,78 +552,22 @@ private fun Composer(
                 }
             }
         }
-        Row(
-            Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 12.dp),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            IconButton(
-                onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                enabled = canAttach && photos.size + preparing < RunImage.MAX_PER_MESSAGE,
-                modifier = Modifier.size(52.dp),
-            ) {
-                Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = "Add photos", tint = if (canAttach) p.inkMuted else p.inkFaint)
-            }
-            Spacer(Modifier.width(4.dp))
-            Box(
-                Modifier
-                    .weight(1f)
-                    .heightIn(min = 52.dp)
-                    .clip(SlopShapes.chatInput)
-                    .background(p.raised)
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                if (field.text.isEmpty()) {
-                    Text(
-                        if (modelName != null) "Message $modelName" else "Pick a model first",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = p.inkFaint,
-                    )
-                }
-                BasicTextField(
-                    state = field,
-                    enabled = enabled,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = p.ink),
-                    cursorBrush = SolidColor(Slop.space.accent),
-                    lineLimits = TextFieldLineLimits.MultiLine(maxHeightInLines = 6),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-            Spacer(Modifier.width(8.dp))
+        MessageBox(
+            field = field,
+            hint = if (modelName != null) "Message $modelName" else "Pick a model first",
             // While an answer is written the button stops it; sending waits until it is done.
-            val mode = when {
-                writing -> "stop"
-                hasText && enabled -> "send"
-                else -> "idle"
-            }
-            AnimatedContent(
-                mode,
-                transitionSpec = { (fadeIn() + scaleIn(initialScale = 0.8f)) togetherWith (fadeOut() + scaleOut(targetScale = 0.8f)) },
-                label = "chatComposerAction",
-            ) { m ->
-                IconButton(
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                        if (m == "stop") {
-                            onStop()
-                        } else {
-                            onSend(field.text.toString())
-                            field.clearText()
-                        }
-                    },
-                    enabled = m != "idle",
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(CircleShape)
-                        .background(if (m == "idle") p.raised else Slop.space.accent),
-                ) {
-                    Icon(
-                        if (m == "stop") Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.Send,
-                        contentDescription = if (m == "stop") "Stop" else "Send",
-                        tint = if (m == "idle") p.inkFaint else Slop.space.onAccent,
-                    )
+            action = if (writing) BoxAction.STOP else if (canSend) BoxAction.SEND else BoxAction.NONE,
+            onAction = { action ->
+                if (action == BoxAction.STOP) onStop() else {
+                    onSend(field.text.toString())
+                    field.clearText()
                 }
-            }
-        }
+            },
+            look = BoxLook(SlopShapes.chatInput, CircleShape, idle = p.raised, stop = Slop.space.accent, onStop = Slop.space.onAccent),
+            photoCount = photos.size + preparing,
+            canAttach = enabled && !editing && !writing,
+            onAddPhotos = onAddPhotos,
+            enabled = enabled,
+        )
     }
 }

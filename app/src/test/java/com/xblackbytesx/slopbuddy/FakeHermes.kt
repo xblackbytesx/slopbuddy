@@ -33,6 +33,8 @@ class FakeHermes(private val key: String = "test-key") : Dispatcher() {
     @Volatile var noScheduler = false
     /** Runs finish instead of asking, and s_new then holds the exchange. */
     @Volatile var finishRuns = false
+    /** Refuse to start runs, like a Hermes that is overloaded. */
+    @Volatile var refuseRuns = false
 
     override fun dispatch(request: RecordedRequest): MockResponse {
         val path = request.url.encodedPath
@@ -49,6 +51,7 @@ class FakeHermes(private val key: String = "test-key") : Dispatcher() {
             path == "/api/sessions/s_new" -> json("""{"object":"hermes.session","session":{"id":"s_new","title":"Tidy up Downloads"}}""")
             path == "/api/sessions/s_new/messages" ->
                 if (finishRuns && runsStarted.isNotEmpty()) json(FINISHED_MESSAGES) else json("""{"object":"list","data":[]}""")
+            path == "/v1/runs" && refuseRuns -> json("""{"error":{"message":"Too many runs"}}""", 500)
             path == "/v1/runs" && request.method == "POST" -> {
                 runsStarted += request.body?.utf8().orEmpty()
                 json("""{"run_id":"run_1","status":"started","replayed":false}""", 202)

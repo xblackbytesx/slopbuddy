@@ -5,6 +5,8 @@
 
 package com.xblackbytesx.slopbuddy.ui.chats
 
+import android.database.sqlite.SQLiteException
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.xblackbytesx.slopbuddy.AppGraph
@@ -17,8 +19,6 @@ import com.xblackbytesx.slopbuddy.data.chat.MessageRow
 import com.xblackbytesx.slopbuddy.data.chat.PhotoRow
 import com.xblackbytesx.slopbuddy.share.Attachments
 import com.xblackbytesx.slopbuddy.share.Photo
-import android.net.Uri
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -38,7 +39,7 @@ class ChatViewModel(private val graph: AppGraph, initialChatId: String?, draftId
     private val chatId = MutableStateFlow(initialChatId)
     val id: StateFlow<String?> = chatId.asStateFlow()
 
-    /** Something to say under the message box (a photo that couldn't be read). */
+    /** Something to say above the message box (a photo that couldn't be read, a message that wasn't saved). */
     private val _problem = MutableStateFlow<String?>(null)
     val problem: StateFlow<String?> = _problem.asStateFlow()
 
@@ -47,7 +48,7 @@ class ChatViewModel(private val graph: AppGraph, initialChatId: String?, draftId
     val attached: StateFlow<List<Photo>> = attachments.photos
     val preparing: StateFlow<Int> = attachments.preparing
 
-    /** A share's text for the message box, once (decision 36); the screen clears it after use. */
+    /** Words for the message box, once: a share's (decision 36), or yours after a send that failed. */
     private val _draftText = MutableStateFlow<String?>(null)
     val draftText: StateFlow<String?> = _draftText.asStateFlow()
 
@@ -78,11 +79,22 @@ class ChatViewModel(private val graph: AppGraph, initialChatId: String?, draftId
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     /** For a new chat: the model it will start with, the last one used if its server still exists. */
-    private val _pending = MutableStateFlow(
-        graph.prefs.lastChat?.takeIf { graph.servers.find(it.serverId) != null }
-            ?.let { ModelChoice(it.serverId, it.model, it.title, it.contextLength) },
-    )
+    private val _pending = MutableStateFlow(lastUsed())
     val pending: StateFlow<ModelChoice?> = _pending.asStateFlow()
+
+    private fun lastUsed(): ModelChoice? = graph.prefs.lastChat?.takeIf { graph.servers.find(it.serverId) != null }
+        ?.let { ModelChoice(it.serverId, it.model, it.title, it.contextLength) }
+
+    /** Whether a new chat still needs a model picked. Waits for the servers, which may not be read yet after a restart. */
+    suspend fun needsModel(): Boolean {
+        graph.servers.load()
+        if (_pending.value == null) _pending.value = lastUsed()
+        return _pending.value == null
+    }
+
+    /** A message on its way into the chat; the box waits, so a second tap never sends it twice. */
+    private val _sending = MutableStateFlow(false)
+    val sending: StateFlow<Boolean> = _sending.asStateFlow()
 
     fun draftShown() { _draftText.value = null }
 
@@ -99,19 +111,40 @@ class ChatViewModel(private val graph: AppGraph, initialChatId: String?, draftId
     fun send(text: String) {
         val clean = text.trim()
         if (clean.isEmpty() && attachments.photos.value.isEmpty()) return
+        if (_sending.value) return giveBack(clean)
+        _sending.value = true
         val photos = attachments.takeAll()
+        fun notSent() {
+            attachments.restore(photos)
+            giveBack(clean)
+        }
         viewModelScope.launch {
             try {
                 val id = chatId.value
                 if (id == null) {
-                    val choice = _pending.value ?: return@launch attachments.restore(photos)
+                    val choice = _pending.value ?: return@launch notSent()
                     chatId.value = graph.chatHub.start(choice, clean, photos)
                 } else if (!graph.chatHub.send(id, clean, photos)) {
-                    attachments.restore(photos)
+                    notSent()
                 }
             } catch (e: Exception) {
-                attachments.restore(photos)
+                notSent()
                 _problem.value = "Couldn't save your message."
+            } finally {
+                _sending.value = false
+            }
+        }
+    }
+
+    private fun giveBack(text: String) { _draftText.value = text.ifEmpty { null } }
+
+    /** Changes the saved chat; a phone that can't (its storage is full) says so. */
+    private fun change(block: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (e: SQLiteException) {
+                _problem.value = "This phone couldn't save that. Is its storage full?"
             }
         }
     }
@@ -122,19 +155,19 @@ class ChatViewModel(private val graph: AppGraph, initialChatId: String?, draftId
 
     fun regenerate() {
         val id = chatId.value ?: return
-        viewModelScope.launch { graph.chatHub.regenerate(id) }
+        change { graph.chatHub.regenerate(id) }
     }
 
     fun editLast(text: String) {
         val id = chatId.value ?: return
         val clean = text.trim().ifEmpty { return }
-        viewModelScope.launch { graph.chatHub.editLast(id, clean) }
+        change { graph.chatHub.editLast(id, clean) }
     }
 
     fun pick(choice: ModelChoice) {
         graph.prefs.lastChat = LastChat(choice.serverId, choice.model, choice.title, choice.contextLength)
         val id = chatId.value
-        if (id == null) _pending.value = choice else viewModelScope.launch { graph.chatHub.switchModel(id, choice) }
+        if (id == null) _pending.value = choice else change { graph.chatHub.switchModel(id, choice) }
     }
 }
 

@@ -62,10 +62,10 @@ class ChatWordsTest {
 
     @Test fun personasFirstOnConvergeByTitle() {
         val models = listOf(
-            ModelEntry("zeta", "converge", 8192, ConvergeInfo("model", null, null)),
-            ModelEntry("trip", "persona", 131072, ConvergeInfo("persona", "Trip planner", "Trains")),
-            ModelEntry("alpha", "converge", null, null),
-            ModelEntry("chef", "persona", null, ConvergeInfo("persona", "Sous-chef", null)),
+            ModelEntry("zeta", 8192, ConvergeInfo("model", null, null)),
+            ModelEntry("trip", 131072, ConvergeInfo("persona", "Trip planner", "Trains")),
+            ModelEntry("alpha", null, null),
+            ModelEntry("chef", null, ConvergeInfo("persona", "Sous-chef", null)),
         )
         assertEquals(listOf("chef", "trip", "alpha", "zeta"), ordered(models, ServerKind.CONVERGE).map { it.id })
         assertEquals(listOf("alpha", "chef", "trip", "zeta"), ordered(models, ServerKind.OPENAI).map { it.id })

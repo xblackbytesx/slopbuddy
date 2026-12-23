@@ -3,7 +3,6 @@
 
 package com.xblackbytesx.slopbuddy.data
 
-import android.util.AtomicFile
 import java.io.File
 import java.util.Base64
 import java.util.UUID
@@ -16,7 +15,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
-import kotlinx.serialization.json.Json
 
 /**
  * What kind of server a chat server is, as the person declared it
@@ -50,20 +48,18 @@ data class ChatServer(
  * The chat servers, in one small JSON file in `noBackupFilesDir`, written
  * atomically, like the agents (decision 8).
  */
-class ServerStore(private val dir: File, private val seal: (plain: String, aad: String) -> ByteArray) {
-    private val file = AtomicFile(File(dir, "chat-servers.json"))
+class ServerStore(dir: File, private val seal: (plain: String, aad: String) -> ByteArray) {
+    private val file = JsonFile(File(dir, "chat-servers.json"), ListSerializer(ChatServer.serializer()))
     private val mutex = Mutex()
     private val _servers = MutableStateFlow<List<ChatServer>?>(null)
 
     /** null until loaded. */
     val servers: StateFlow<List<ChatServer>?> = _servers.asStateFlow()
 
-    suspend fun load() = mutex.withLock {
-        if (_servers.value != null) return@withLock
-        _servers.value = withContext(Dispatchers.IO) {
-            runCatching { json.decodeFromString(serializer, file.readFully().decodeToString()) }.getOrDefault(emptyList())
-        }
-    }
+    suspend fun load() { mutex.withLock { loaded() } }
+
+    /** Every change starts from what is on disk, so one made before [load] never drops the rest. */
+    private suspend fun loaded(): List<ChatServer> = _servers.value ?: file.read().orEmpty().also { _servers.value = it }
 
     fun find(id: String): ChatServer? = _servers.value?.firstOrNull { it.id == id }
 
@@ -74,39 +70,30 @@ class ServerStore(private val dir: File, private val seal: (plain: String, aad: 
             name = name,
             kind = kind,
             baseUrl = baseUrl,
-            sealedKey = apiKey?.let { Base64.getEncoder().encodeToString(seal(it, id)) },
+            sealedKey = apiKey?.let { sealed(it, id) },
             createdAt = System.currentTimeMillis(),
         )
-        write(_servers.value.orEmpty() + server)
+        write(loaded() + server)
         server
     }
 
     /** As [AgentStore.restore]: keys sealed again on this phone; same id replaces. */
     suspend fun restore(items: List<Pair<ChatServer, String?>>) = mutex.withLock {
-        val sealed = items.map { (s, key) -> s.copy(sealedKey = key?.let { Base64.getEncoder().encodeToString(seal(it, s.id)) }) }
+        val sealed = items.map { (s, key) -> s.copy(sealedKey = key?.let { sealed(it, s.id) }) }
         val ids = sealed.map { it.id }.toSet()
-        write(_servers.value.orEmpty().filterNot { it.id in ids } + sealed)
+        write(loaded().filterNot { it.id in ids } + sealed)
     }
 
     suspend fun remove(id: String) = mutex.withLock {
-        write(_servers.value.orEmpty().filterNot { it.id == id })
+        write(loaded().filterNot { it.id == id })
     }
 
     private suspend fun write(list: List<ChatServer>) {
-        withContext(Dispatchers.IO) {
-            dir.mkdirs()
-            val out = file.startWrite()
-            try {
-                out.write(json.encodeToString(serializer, list).encodeToByteArray())
-                file.finishWrite(out)
-            } catch (e: Exception) {
-                file.failWrite(out)
-                throw e
-            }
-        }
+        file.write(list)
         _servers.value = list
     }
-}
 
-private val json = Json { ignoreUnknownKeys = true }
-private val serializer = ListSerializer(ChatServer.serializer())
+    /** Off the main thread: the first key of a new phone can take its security chip seconds. */
+    private suspend fun sealed(key: String, id: String): String =
+        withContext(Dispatchers.IO) { Base64.getEncoder().encodeToString(seal(key, id)) }
+}

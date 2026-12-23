@@ -21,21 +21,20 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   # The committed gradle-wrapper.jar must be an official Gradle build. Its own
   # job, so it runs alongside the build instead of before it.
   wrapper:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
     steps:
       - uses: actions/checkout@v5
       - uses: gradle/actions/wrapper-validation@v4
 
   build:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     env:
       # Keep in step with docker/Dockerfile.
       CMDLINE_TOOLS_VERSION: "16111833"
@@ -62,7 +61,8 @@ jobs:
       - name: Version
         id: version
         run: |
-          ref="${{ github.ref_name }}"
+          # From the environment, never pasted into the script: a branch name can hold shell.
+          ref="$GITHUB_REF_NAME"
           if [[ "$RELEASE" == "true" && "$ref" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
             name="${ref#v}"
             # Monotonic and independent of run numbers: 1.2.3 -> 1002003.
@@ -139,10 +139,10 @@ jobs:
           gradle --no-daemon :app:assembleRelease \
             -PappVersionName="${{ steps.version.outputs.name }}" -PappVersionCode="${{ steps.version.outputs.code }}"
           mkdir -p dist
-          apk="dist/slopbuddy-${{ github.ref_name }}.apk"
+          apk="dist/slopbuddy-${GITHUB_REF_NAME}.apk"
           cp app/build/outputs/apk/release/app-release.apk "$apk"
           # R8's mapping turns obfuscated crash traces back into names.
-          cp app/build/outputs/mapping/release/mapping.txt "dist/slopbuddy-${{ github.ref_name }}-mapping.txt"
+          cp app/build/outputs/mapping/release/mapping.txt "dist/slopbuddy-${GITHUB_REF_NAME}-mapping.txt"
           # The certificate digest is what Obtainium (and Android) pin
           # updates to; printed so it can be checked against the key.
           "$ANDROID_HOME/build-tools/${BUILD_TOOLS_VERSION}/apksigner" verify --print-certs "$apk" | grep -i "SHA-256"
@@ -156,13 +156,24 @@ jobs:
           name: slopbuddy-apk
           path: dist/*
 
+  # The only job that may write to the repository, and only for a stable tag.
+  release:
+    needs: [wrapper, build]
+    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: slopbuddy-apk
+          path: dist
       - name: Attach the APK to the GitHub release
-        if: env.RELEASE == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          tag="${{ github.ref_name }}"
+          tag="$GITHUB_REF_NAME"
           gh release view "$tag" > /dev/null 2>&1 \
             || gh release create "$tag" --verify-tag --title "$tag" --generate-notes
           gh release upload "$tag" dist/*.apk dist/*-mapping.txt --clobber

@@ -41,10 +41,11 @@ object ShareIntents {
         } else {
             listOfNotNull(intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java))
         }
+        // Only what the other app granted (content://): a file:// address could name SlopBuddy's own files.
         // Anything that is not an image fails to prepare and is counted as skipped.
-        val images = streams
+        val images = streams.filter { it.scheme == ContentResolver.SCHEME_CONTENT }.take(RunImage.MAX_PER_MESSAGE)
         if (text.isBlank() && images.isEmpty()) return null
-        return ShareIn(text, images.take(RunImage.MAX_PER_MESSAGE), (images.size - RunImage.MAX_PER_MESSAGE).coerceAtLeast(0))
+        return ShareIn(text, images, dropped = streams.size - images.size)
     }
 
     /**
@@ -93,8 +94,9 @@ class DraftStore(private val dir: File, private val scope: CoroutineScope, priva
         val id = UUID.randomUUID().toString()
         val draft = Draft(id, share.text, preparing = share.images.size, skipped = share.dropped)
         drafts.update { it + (id to draft) }
-        save(draft)
-        if (share.images.isNotEmpty()) scope.launch(Dispatchers.IO) {
+        scope.launch(Dispatchers.IO) {
+            save(draft)
+            if (share.images.isEmpty()) return@launch
             val photoPrep = prep(photoDir)
             for (uri in share.images) {
                 val photo = photoPrep.prepare(uri)

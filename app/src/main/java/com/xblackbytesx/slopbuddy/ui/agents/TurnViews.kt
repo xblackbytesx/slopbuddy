@@ -19,6 +19,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,7 +37,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,21 +47,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.xblackbytesx.slopbuddy.agents.Activity
 import com.xblackbytesx.slopbuddy.agents.LiveTurn
 import com.xblackbytesx.slopbuddy.agents.Phase
 import com.xblackbytesx.slopbuddy.agents.Step
 import com.xblackbytesx.slopbuddy.agents.TurnPart
 import com.xblackbytesx.slopbuddy.data.Agent
-import com.xblackbytesx.slopbuddy.ui.common.Portrait
-import com.xblackbytesx.slopbuddy.agents.Activity
 import com.xblackbytesx.slopbuddy.ui.common.PhotoChip
 import com.xblackbytesx.slopbuddy.ui.common.PhotoThumb
+import com.xblackbytesx.slopbuddy.ui.common.Portrait
 import com.xblackbytesx.slopbuddy.ui.markdown.Markdown
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import com.xblackbytesx.slopbuddy.ui.theme.CodeStyle
 import com.xblackbytesx.slopbuddy.ui.theme.Slop
 import com.xblackbytesx.slopbuddy.ui.theme.SlopShapes
@@ -157,7 +157,7 @@ fun LiveFooter(turn: LiveTurn, onReview: () -> Unit) {
 }
 
 @Composable
-private fun Note(text: String, color: androidx.compose.ui.graphics.Color) {
+private fun Note(text: String, color: Color) {
     Text(text, style = MaterialTheme.typography.bodySmall, color = color)
 }
 

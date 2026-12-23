@@ -3,42 +3,44 @@
 
 package com.xblackbytesx.slopbuddy
 
-import java.io.File
 import android.app.Activity
 import android.app.Application
-import android.os.Bundle
-import androidx.navigation3.runtime.NavKey
-import com.xblackbytesx.slopbuddy.notify.Notifier
-import com.xblackbytesx.slopbuddy.notify.NotifyWatcher
-import kotlinx.coroutines.flow.MutableStateFlow
+import android.content.ContentResolver
 import android.content.Context
+import android.database.sqlite.SQLiteException
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.Uri
+import android.os.Bundle
+import android.os.SystemClock
+import android.provider.DocumentsContract
 import com.xblackbytesx.slopbuddy.agents.AgentHub
-import com.xblackbytesx.slopbuddy.chats.ChatHub
-import com.xblackbytesx.slopbuddy.data.ServerStore
-import com.xblackbytesx.slopbuddy.data.chat.ChatDb
-import com.xblackbytesx.slopbuddy.data.chat.ChatStore
-import com.xblackbytesx.slopbuddy.data.AgentStore
-import com.xblackbytesx.slopbuddy.data.Prefs
-import com.xblackbytesx.slopbuddy.protocol.Wire
-import com.xblackbytesx.slopbuddy.security.SecretBox
-import com.xblackbytesx.slopbuddy.security.SecretCodec
-import com.xblackbytesx.slopbuddy.share.DraftStore
 import com.xblackbytesx.slopbuddy.backup.AutoBackup
 import com.xblackbytesx.slopbuddy.backup.Backups
 import com.xblackbytesx.slopbuddy.backup.SafFolder
+import com.xblackbytesx.slopbuddy.chats.ChatHub
+import com.xblackbytesx.slopbuddy.data.AgentStore
+import com.xblackbytesx.slopbuddy.data.Prefs
+import com.xblackbytesx.slopbuddy.data.ServerStore
+import com.xblackbytesx.slopbuddy.data.chat.ChatDb
+import com.xblackbytesx.slopbuddy.data.chat.ChatStore
+import com.xblackbytesx.slopbuddy.notify.Notifier
+import com.xblackbytesx.slopbuddy.notify.NotifyWatcher
+import com.xblackbytesx.slopbuddy.protocol.Wire
+import com.xblackbytesx.slopbuddy.security.SecretBox
+import com.xblackbytesx.slopbuddy.security.SecretCodec
 import com.xblackbytesx.slopbuddy.security.confirmIdentity
-import android.net.Uri
-import android.content.ContentResolver
-import android.provider.DocumentsContract
+import com.xblackbytesx.slopbuddy.share.DraftStore
 import com.xblackbytesx.slopbuddy.share.PhotoPrep
+import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 
 class SlopBuddyApp : Application() {
     val graph: AppGraph by lazy { AppGraph(this) }
@@ -49,7 +51,8 @@ class SlopBuddyApp : Application() {
         graph.hub.restore()
         graph.scope.launch(Dispatchers.IO) {
             graph.drafts.prune()
-            runCatching { graph.chats.sweep() }
+            // Housekeeping only; whatever it couldn't clear waits for the next start.
+            try { graph.chats.sweep() } catch (e: SQLiteException) { return@launch }
         }
         graph.scope.launch { graph.servers.load() }
         graph.scope.launch { graph.autoBackup.load() }
@@ -63,15 +66,15 @@ class SlopBuddyApp : Application() {
                     graph.foreground.value = true
                     graph.watcher.onForeground()
                     // After a minute away, idle connections may have died while the phone slept (decision 31).
-                    if (awaySince > 0 && System.currentTimeMillis() - awaySince > 60_000) graph.dropIdleConnections()
+                    if (awaySince > 0 && SystemClock.elapsedRealtime() - awaySince > 60_000) graph.dropIdleConnections()
                 }
             }
             override fun onActivityStopped(activity: Activity) {
                 if (--started == 0) {
                     graph.foreground.value = false
-                    awaySince = System.currentTimeMillis()
+                    awaySince = SystemClock.elapsedRealtime()
                     // Leaving the app, still unlocked: the moment for a daily automatic backup (decision 39).
-                    graph.scope.launch { runCatching { graph.autoBackup.runIfDue() } }
+                    graph.scope.launch { graph.autoBackup.runIfDue() }
                 }
             }
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
@@ -96,7 +99,6 @@ class AppGraph(
     val prefs = Prefs(context)
     val http = Wire.baseClient()
     private val network = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
-    val networkAvailable: SharedFlow<Unit> get() = network
 
     val agents = AgentStore(context.noBackupFilesDir) { plain, aad -> secrets.seal(plain.encodeToByteArray(), aad) }
 
@@ -147,8 +149,6 @@ class AppGraph(
             prefs = prefs,
             chats = { chats },
             openKey = { sealed, aad -> secrets.open(sealed, aad).decodeToString() },
-            forgetAgent = hub::forget,
-            forgetServer = { chatHub.forgetServer(it) },
             staging = context.cacheDir,
             appVersion = BuildConfig.VERSION_NAME,
         )
@@ -162,7 +162,13 @@ class AppGraph(
             backups = backups,
             folderFor = { SafFolder(context.contentResolver, it) },
             describeFolder = ::folderName,
-            release = { uri -> runCatching { context.contentResolver.releasePersistableUriPermission(uri, AutoBackup.TREE_FLAGS) } },
+            release = { uri ->
+                try {
+                    context.contentResolver.releasePersistableUriPermission(uri, AutoBackup.TREE_FLAGS)
+                } catch (e: SecurityException) {
+                    // Already taken back in Android's settings.
+                }
+            },
         )
     }
 
@@ -175,11 +181,34 @@ class AppGraph(
     /** Asks for your fingerprint or screen lock before keys leave in a backup; tests replace it. */
     var confirmIdentity: suspend (Activity, String, String) -> Boolean = ::confirmIdentity
 
+    /**
+     * Erases an agent's key and everything this phone keeps about it, even
+     * if you leave the screen. False: the phone couldn't, and it is still there.
+     */
+    suspend fun removeAgent(agentId: String): Boolean = erased {
+        // Out of the store first: from then on nothing can open its key again.
+        agents.remove(agentId)
+        hub.forget(agentId)
+        hub.sessionModels.forgetAgent(agentId)
+    }
+
+    /** Erases a chat server's key; its chats stay (decision 20). */
+    suspend fun removeServer(serverId: String): Boolean = erased {
+        servers.remove(serverId)
+        chatHub.forgetServer(serverId)
+    }
+
+    private suspend fun erased(block: suspend () -> Unit): Boolean = scope.async {
+        try {
+            block()
+            true
+        } catch (e: IOException) {
+            false
+        }
+    }.await()
+
     /** Whether any SlopBuddy screen is visible; nothing is notified while it is (decision 28). */
     val foreground = MutableStateFlow(false)
-
-    /** Screens to open, from a notification tap. */
-    val opens = MutableSharedFlow<List<NavKey>>(extraBufferCapacity = 1)
 
     val notifier = Notifier(context)
 

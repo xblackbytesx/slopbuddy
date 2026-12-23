@@ -25,7 +25,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.PushPin
@@ -49,6 +48,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,14 +66,16 @@ import com.xblackbytesx.slopbuddy.agents.Phase
 import com.xblackbytesx.slopbuddy.agents.describe
 import com.xblackbytesx.slopbuddy.data.Agent
 import com.xblackbytesx.slopbuddy.protocol.hermes.HermesSession
-import com.xblackbytesx.slopbuddy.ui.LocalNav
 import com.xblackbytesx.slopbuddy.ui.JobsKey
+import com.xblackbytesx.slopbuddy.ui.LocalNav
 import com.xblackbytesx.slopbuddy.ui.SessionKey
 import com.xblackbytesx.slopbuddy.ui.common.Portrait
 import com.xblackbytesx.slopbuddy.ui.common.TopBar
 import com.xblackbytesx.slopbuddy.ui.common.relativeTime
 import com.xblackbytesx.slopbuddy.ui.theme.Slop
 import com.xblackbytesx.slopbuddy.ui.theme.SlopShapes
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -93,6 +95,10 @@ data class SessionsUi(
 class AgentViewModel(private val graph: AppGraph, val agentId: String) : ViewModel() {
     private val _ui = MutableStateFlow(SessionsUi())
     val ui: StateFlow<SessionsUi> = _ui.asStateFlow()
+
+    /** Sessions the server has handed out so far, hidden ones included: where the next page starts. */
+    private var fetched = 0
+    private var loading: Job? = null
     val live: StateFlow<Map<String, LiveTurn>> =
         graph.hub.liveSessions(agentId).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
     val activity: StateFlow<Activity> =
@@ -107,11 +113,16 @@ class AgentViewModel(private val graph: AppGraph, val agentId: String) : ViewMod
     }
 
     fun load(refresh: Boolean, quiet: Boolean = false) {
-        viewModelScope.launch {
+        // The newest request wins, so an older page never lands in a newer list.
+        loading?.cancel()
+        loading = viewModelScope.launch {
             if (refresh && !quiet) _ui.update { it.copy(refreshing = true) }
             try {
                 val page = graph.hub.client(agentId).sessions(limit = PAGE)
+                fetched = page.data.count { !it.pinned }
                 _ui.value = SessionsUi(sessions = page.data.visible(), loading = false, hasMore = page.hasMore)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 // Keep the last good list; say what failed.
                 _ui.update { it.copy(loading = false, refreshing = false, error = describe(e)) }
@@ -120,12 +131,19 @@ class AgentViewModel(private val graph: AppGraph, val agentId: String) : ViewMod
     }
 
     fun loadMore() {
-        val current = _ui.value
-        if (!current.hasMore) return
-        viewModelScope.launch {
+        if (!_ui.value.hasMore || loading?.isActive == true) return
+        loading = viewModelScope.launch {
             try {
-                val page = graph.hub.client(agentId).sessions(limit = PAGE, offset = current.sessions.count { !it.pinned })
-                _ui.update { ui -> ui.copy(sessions = (ui.sessions + page.data.visible()).distinctBy { it.id }, hasMore = page.hasMore) }
+                // A page can hold only hidden sessions: go on until something shows or the list ends.
+                do {
+                    val page = graph.hub.client(agentId).sessions(limit = PAGE, offset = fetched)
+                    fetched += page.data.count { !it.pinned }
+                    val before = _ui.value.sessions
+                    val now = (before + page.data.visible()).distinctBy { it.id }
+                    _ui.update { it.copy(sessions = now, hasMore = page.hasMore && page.data.any { s -> !s.pinned }) }
+                } while (_ui.value.hasMore && now.size == before.size)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _ui.update { it.copy(error = describe(e)) }
             }
@@ -307,7 +325,6 @@ private fun SessionRow(
     }
     if (renaming) {
         val field = rememberTextFieldState(session.title.orEmpty())
-        LaunchedEffect(Unit) { field.setTextAndPlaceCursorAtEnd(session.title.orEmpty()) }
         AlertDialog(
             onDismissRequest = { renaming = false },
             title = { Text("Rename session") },
@@ -328,6 +345,6 @@ private fun SessionRow(
 }
 
 @Composable
-private fun StatusDot(color: androidx.compose.ui.graphics.Color) {
+private fun StatusDot(color: Color) {
     Box(Modifier.size(10.dp).background(color, CircleShape))
 }

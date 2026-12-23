@@ -4,7 +4,6 @@
 package com.xblackbytesx.slopbuddy.data.chat
 
 import android.content.Context
-import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -96,7 +95,7 @@ data class SearchHit(
     val modelTitle: String?,
     val title: String,
     val updatedAt: Long,
-    @ColumnInfo(name = "snippet") val snippet: String?,
+    val snippet: String?,
 )
 
 @Dao
@@ -146,6 +145,9 @@ interface ChatDao {
 
     @Query("UPDATE chats SET title = :title, titleFinal = 1 WHERE id = :id")
     suspend fun setTitle(id: String, title: String)
+
+    @Query("UPDATE chats SET title = :title, titleFinal = 1 WHERE id = :id AND titleFinal = 0")
+    suspend fun nameIfUnnamed(id: String, title: String)
 
     /** A new model starts a new count: the old usage says nothing about its window. */
     @Query("UPDATE chats SET serverId = :serverId, model = :model, modelTitle = :modelTitle, contextLength = :contextLength, usedTokens = NULL WHERE id = :id")

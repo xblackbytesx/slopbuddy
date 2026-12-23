@@ -9,6 +9,7 @@ import com.xblackbytesx.slopbuddy.protocol.hermes.ProviderModels
 import com.xblackbytesx.slopbuddy.protocol.hermes.RunModel
 import com.xblackbytesx.slopbuddy.ui.agents.JobStatus
 import com.xblackbytesx.slopbuddy.ui.agents.JobsUi
+import com.xblackbytesx.slopbuddy.ui.agents.PickRow
 import com.xblackbytesx.slopbuddy.ui.agents.deliveryWords
 import com.xblackbytesx.slopbuddy.ui.agents.jobStatus
 import com.xblackbytesx.slopbuddy.ui.agents.jobTitle
@@ -103,13 +104,14 @@ class JobWordsTest {
                 ProviderModels("empty", "Empty", models = emptyList()),
             ),
         )
+        fun m(model: String, provider: String) = PickRow.Model(RunModel(model, provider))
         assertEquals(
-            listOf("Converge", RunModel("local/qwen3", "custom:converge"), RunModel("trip-planner", "custom:converge"),
-                "OpenRouter", RunModel("anthropic/claude-sonnet-5.5", "openrouter"),
-                "Nous Portal", RunModel("Hermes-5-405B", "nous"), RunModel("Hermes-5-70B", "nous")),
+            listOf(PickRow.Provider("custom:converge", "Converge"), m("local/qwen3", "custom:converge"), m("trip-planner", "custom:converge"),
+                PickRow.Provider("openrouter", "OpenRouter"), m("anthropic/claude-sonnet-5.5", "openrouter"),
+                PickRow.Provider("nous", "Nous Portal"), m("Hermes-5-405B", "nous"), m("Hermes-5-70B", "nous")),
             pickRows(options, ""),
         )
-        assertEquals(listOf("OpenRouter", RunModel("anthropic/claude-sonnet-5.5", "openrouter")), pickRows(options, "SONNET"))
+        assertEquals(listOf(PickRow.Provider("openrouter", "OpenRouter"), m("anthropic/claude-sonnet-5.5", "openrouter")), pickRows(options, "SONNET"))
         assertEquals("qwen3", shortModel("local/qwen3"))
     }
 }

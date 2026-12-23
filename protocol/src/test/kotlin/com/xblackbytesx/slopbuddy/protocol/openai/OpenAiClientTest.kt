@@ -48,6 +48,16 @@ class OpenAiClientTest {
         assertEquals("Bearer k", request.headers["Authorization"])
     }
 
+    @Test fun `a null error in a chunk is not an error, and an odd chunk is a protocol error`() = runTest {
+        server.enqueue(sse("data: {\"error\":null,\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\ndata: [DONE]\n\n"))
+        assertEquals(listOf(ChatEvent.Text("Hi")), client().chat("m", emptyList()).toList())
+        server.enqueue(sse("data: {\"choices\":\"none\"}\n\n"))
+        val error = runCatching { client().chat("m", emptyList()).toList() }.exceptionOrNull()
+        assertTrue("$error", error is WireError.Protocol)
+    }
+
+    private fun sse(body: String) = MockResponse.Builder().addHeader("Content-Type", "text/event-stream").body(body).build()
+
     @Test fun `no key means no authorization header`() = runTest {
         server.enqueue(json("""{"data":[]}"""))
         client(key = null).models()

@@ -7,8 +7,9 @@ import android.content.Context
 import android.content.pm.PackageManager
 import com.xblackbytesx.slopbuddy.protocol.AddressPolicy
 import java.net.InetAddress
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -25,10 +26,10 @@ object LocalNetwork {
     /** True when [host] is, or resolves to, a local or VPN address. */
     suspend fun isLocal(host: String): Boolean {
         if (AddressPolicy.isLocalHost(host)) return true
-        return withContext(Dispatchers.IO) {
-            withTimeoutOrNull(4_000) {
-                runCatching { InetAddress.getAllByName(host).any(AddressPolicy::isLocalAddress) }.getOrDefault(false)
-            } ?: false
+        // A name lookup can't be interrupted, so it runs on its own and only the wait for it ends.
+        val lookup = CoroutineScope(Dispatchers.IO).async {
+            runCatching { InetAddress.getAllByName(host).any(AddressPolicy::isLocalAddress) }.getOrDefault(false)
         }
+        return withTimeoutOrNull(4_000) { lookup.await() } ?: false
     }
 }

@@ -25,7 +25,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -39,6 +38,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import com.xblackbytesx.slopbuddy.AppGraph
 import com.xblackbytesx.slopbuddy.agents.Activity
 import com.xblackbytesx.slopbuddy.data.Agent
@@ -50,7 +50,6 @@ import com.xblackbytesx.slopbuddy.ui.common.EmptyState
 import com.xblackbytesx.slopbuddy.ui.common.Portrait
 import com.xblackbytesx.slopbuddy.ui.theme.Slop
 import com.xblackbytesx.slopbuddy.ui.theme.SlopShapes
-import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @Composable

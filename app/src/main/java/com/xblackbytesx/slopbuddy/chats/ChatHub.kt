@@ -3,6 +3,7 @@
 
 package com.xblackbytesx.slopbuddy.chats
 
+import android.database.sqlite.SQLiteException
 import com.xblackbytesx.slopbuddy.data.ChatServer
 import com.xblackbytesx.slopbuddy.data.ServerStore
 import com.xblackbytesx.slopbuddy.data.chat.ChatStore
@@ -21,14 +22,20 @@ import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -71,7 +78,13 @@ class ChatHub(
 ) {
     private val replies = MutableStateFlow<Map<String, Reply>>(emptyMap())
     private val jobs = ConcurrentHashMap<String, Job>()
-    private val clients = ConcurrentHashMap<String, OpenAiClient>()
+    /** One exchange starts, changes or goes at a time: a double tap never saves a message twice. */
+    private val turn = Mutex()
+
+    /** A client and the server it was made for: one made for an older key or address is never used again. */
+    private class Connected(val server: ChatServer, val client: OpenAiClient)
+
+    private val clients = ConcurrentHashMap<String, Connected>()
     private val catalog = MutableStateFlow<Map<String, List<ModelEntry>>>(emptyMap())
 
     /** Every reply this process knows, for the notifications (decision 28). */
@@ -95,28 +108,33 @@ class ChatHub(
     fun knownModel(serverId: String, model: String): ModelEntry? = catalog.value[serverId]?.firstOrNull { it.id == model }
 
     /** Starts a chat with its first message and returns its id. */
-    suspend fun start(choice: ModelChoice, text: String, photos: List<Photo> = emptyList()): String {
-        val id = store.create(choice.serverId, choice.model, choice.title, choice.contextLength, text, photos)
-        generate(id)
-        return id
+    suspend fun start(choice: ModelChoice, text: String, photos: List<Photo> = emptyList()): String = owned {
+        store.create(choice.serverId, choice.model, choice.title, choice.contextLength, text, photos).also(::generate)
     }
 
+    /**
+     * The hub does these, not the caller: leaving the screen right after
+     * pressing Send never saves half of it or leaves your message unanswered
+     * (decision 22).
+     */
+    private suspend fun <T> owned(block: suspend () -> T): T = scope.async { turn.withLock { block() } }.await()
+
     /** False when an answer is still being written: nothing was saved, so the photos stay with you. */
-    suspend fun send(chatId: String, text: String, photos: List<Photo> = emptyList()): Boolean {
-        if (replies.value[chatId]?.isWriting == true) return false
+    suspend fun send(chatId: String, text: String, photos: List<Photo> = emptyList()): Boolean = owned {
+        if (replies.value[chatId]?.isWriting == true) return@owned false
         store.addYours(chatId, text, photos)
         generate(chatId)
-        return true
+        true
     }
 
     /** Answers your last message again (decision 27). */
-    suspend fun regenerate(chatId: String) {
+    suspend fun regenerate(chatId: String): Unit = owned {
         stopAndWait(chatId)
         if (store.dropLastAnswer(chatId)) generate(chatId)
     }
 
     /** Replaces your last message and answers it again (decision 27). */
-    suspend fun editLast(chatId: String, text: String) {
+    suspend fun editLast(chatId: String, text: String): Unit = owned {
         stopAndWait(chatId)
         if (store.editLast(chatId, text)) generate(chatId)
     }
@@ -130,13 +148,13 @@ class ChatHub(
         store.setModel(chatId, choice.serverId, choice.model, choice.title, choice.contextLength)
     }
 
-    suspend fun delete(chatId: String) {
+    suspend fun delete(chatId: String): Unit = owned {
         stopAndWait(chatId)
         replies.update { it - chatId }
         store.delete(chatId)
     }
 
-    /** Before a server is removed: its answers stop and its key leaves memory. */
+    /** After a server is removed: its key leaves memory. An answer already being written still finishes. */
     fun forgetServer(serverId: String) {
         clients.remove(serverId)
         catalog.update { it - serverId }
@@ -147,23 +165,27 @@ class ChatHub(
     }
 
     /** Checks the server still exists on every call, so a removed server's key never comes back into memory. */
-    private fun client(serverId: String): OpenAiClient {
-        val server: ChatServer = servers.find(serverId) ?: run {
+    private suspend fun client(serverId: String): OpenAiClient {
+        val server = servers.find(serverId) ?: run {
             clients.remove(serverId)
             throw ServerGone()
         }
-        return clients.getOrPut(serverId) { clientFor(server) }
-    }
-
-    private fun clientFor(server: ChatServer): OpenAiClient {
-        val key = server.sealedKey?.let { openKey(Base64.getDecoder().decode(it), server.id) }
-        return OpenAiClient(OpenAiEndpoint(server.baseUrl.toHttpUrl(), key), http)
+        clients[serverId]?.let { if (it.server == server) return it.client }
+        val key = server.sealedKey?.let { sealed ->
+            withContext(Dispatchers.IO) { openKey(Base64.getDecoder().decode(sealed), server.id) }
+        }
+        val client = OpenAiClient(OpenAiEndpoint(server.baseUrl.toHttpUrl(), key), http)
+        clients[serverId] = Connected(server, client)
+        return client
     }
 
     private fun generate(chatId: String) {
         jobs.remove(chatId)?.cancel()
         replies.update { it + (chatId to Reply(chatId)) }
-        jobs[chatId] = scope.launch {
+        // Undispatched, so a Stop pressed at once finds the job and the answer always gets its end.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val self = coroutineContext.job
+            jobs[chatId] = self
             val text = StringBuilder()
             val thinking = StringBuilder()
             var usage: Usage? = null
@@ -221,9 +243,17 @@ class ChatHub(
                 withContext(NonCancellable) { end(ReplyPhase.STOPPED, null) }
                 throw e
             } catch (e: Exception) {
-                end(ReplyPhase.FAILED, describeChat(e))
+                try {
+                    end(ReplyPhase.FAILED, describeChat(e))
+                } catch (unsaved: SQLiteException) {
+                    // The disk is full: the answer stays on screen, unsaved, and says so.
+                    replies.update {
+                        val sofar = it[chatId] ?: Reply(chatId)
+                        it + (chatId to sofar.copy(phase = ReplyPhase.FAILED, error = "This phone couldn't save the answer."))
+                    }
+                }
             } finally {
-                jobs.remove(chatId, coroutineContext[Job])
+                jobs.remove(chatId, self)
             }
         }
     }
@@ -247,8 +277,7 @@ class ChatHub(
                     "Reply with the title only, no quotes.\n\n$transcript",
             )
             val title = runCatching { cleanTitle(client(chat.serverId).complete(chat.model, listOf(ask), maxTokens = 200)) }.getOrNull()
-            val current = store.chatNow(chatId) ?: return@launch
-            if (title != null && !current.titleFinal) store.setTitle(chatId, title)
+            if (title != null) store.nameIfUnnamed(chatId, title)
         }
     }
 

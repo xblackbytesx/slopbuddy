@@ -3,16 +3,15 @@
 
 package com.xblackbytesx.slopbuddy.ui.markdown
 
+import android.content.ClipData
+import android.util.LruCache
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -29,10 +28,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -46,12 +53,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.xblackbytesx.slopbuddy.ui.theme.CodeStyle
 import com.xblackbytesx.slopbuddy.ui.theme.Palette
 import com.xblackbytesx.slopbuddy.ui.theme.Slop
 import com.xblackbytesx.slopbuddy.ui.theme.SlopShapes
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.commonmark.ext.gfm.strikethrough.Strikethrough
@@ -116,7 +125,12 @@ sealed interface Inline {
 object MarkdownParser {
     private val parser: Parser = Parser.builder()
         .extensions(listOf(StrikethroughExtension.create(), TablesExtension.create()))
+        // Deeper nesting is only ever an accident or an attack, and each level costs stack; the rest reads as text.
+        .maxOpenBlockParsers(MAX_NESTING)
+        .maxInlineNesting(MAX_NESTING)
         .build()
+
+    private const val MAX_NESTING = 32
 
     fun parse(text: String): List<MdBlock> = blocks(parser.parse(text))
 
@@ -178,14 +192,28 @@ fun interface LinkHandler {
 
 val LocalLinkHandler = staticCompositionLocalOf { LinkHandler { } }
 
+/** Recent results by their text, so a message scrolled back into view is there in its first frame. */
+private object RecentMarkdown : LruCache<String, List<MdBlock>>(400_000) {
+    override fun sizeOf(key: String, value: List<MdBlock>) = key.length + 1
+}
+
 /**
  * Draws [text] as Markdown. While a reply streams in, the previous blocks
- * stay on screen until the new parse is ready, so nothing flickers.
+ * stay on screen until the new parse is ready, so nothing flickers. Each
+ * parse finishes before the next starts, always with the newest text: a
+ * long reply that grows faster than it parses still keeps moving.
  */
 @Composable
 fun Markdown(text: String, modifier: Modifier = Modifier, style: TextStyle = MaterialTheme.typography.bodyLarge) {
-    val blocks by produceState(initialValue = emptyList(), text) {
-        value = withContext(Dispatchers.Default) { MarkdownParser.parse(text) }
+    val latest by rememberUpdatedState(text)
+    val blocks by produceState(initialValue = RecentMarkdown.get(text).orEmpty()) {
+        var before: String? = null
+        snapshotFlow { latest }.conflate().collect { now ->
+            value = RecentMarkdown.get(now) ?: withContext(Dispatchers.Default) { MarkdownParser.parse(now) }.also { RecentMarkdown.put(now, it) }
+            // A reply still being written leaves only its newest text behind.
+            before?.let { if (it != now && now.startsWith(it)) RecentMarkdown.remove(it) }
+            before = now
+        }
     }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         blocks.forEach { Block(it, style) }
@@ -209,10 +237,18 @@ private fun Block(block: MdBlock, style: TextStyle) {
             modifier = Modifier.padding(top = 6.dp),
         )
         is MdBlock.CodeBlock -> CodeBox(block.code, block.language)
-        is MdBlock.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
-            Box(Modifier.width(3.dp).fillMaxHeight().background(Slop.space.accentSoft, SlopShapes.pill))
-            Spacer(Modifier.width(12.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        is MdBlock.Quote -> {
+            val bar = Slop.space.accentSoft
+            Column(
+                Modifier
+                    .drawBehind {
+                        val width = 3.dp.toPx()
+                        val x = if (layoutDirection == LayoutDirection.Rtl) size.width - width else 0f
+                        drawRoundRect(bar, Offset(x, 0f), Size(width, size.height), CornerRadius(width / 2))
+                    }
+                    .padding(start = 15.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 block.blocks.forEach { Block(it, style.copy(color = p.inkMuted)) }
             }
         }
@@ -251,16 +287,17 @@ private fun Block(block: MdBlock, style: TextStyle) {
     }
 }
 
+/** [wrap]: long lines break instead of scrolling sideways, where every character has to be seen (an approval). */
 @Composable
-fun CodeBox(code: String, language: String?, modifier: Modifier = Modifier) {
+fun CodeBox(code: String, language: String?, modifier: Modifier = Modifier, wrap: Boolean = false) {
     val p = Slop.palette
     val clipboard = LocalClipboard.current
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val scope = rememberCoroutineScope()
     Column(modifier.fillMaxWidth().clip(SlopShapes.code).background(p.sunken)) {
         Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(language.orEmpty(), style = MaterialTheme.typography.labelSmall, color = p.inkFaint, modifier = Modifier.weight(1f))
             IconButton(onClick = {
-                scope.launch { clipboard.setClipEntry(androidx.compose.ui.platform.ClipEntry(android.content.ClipData.newPlainText("code", code))) }
+                scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("code", code))) }
             }) {
                 Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy code", tint = p.inkFaint, modifier = Modifier.width(18.dp))
             }
@@ -269,8 +306,8 @@ fun CodeBox(code: String, language: String?, modifier: Modifier = Modifier) {
             code,
             style = CodeStyle,
             color = p.ink,
-            softWrap = false,
-            modifier = Modifier.horizontalScroll(rememberScrollState()).padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+            softWrap = wrap,
+            modifier = (if (wrap) Modifier else Modifier.horizontalScroll(rememberScrollState())).padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
         )
     }
 }

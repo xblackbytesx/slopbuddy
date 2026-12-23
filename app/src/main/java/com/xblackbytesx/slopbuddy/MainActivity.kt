@@ -4,34 +4,41 @@
 package com.xblackbytesx.slopbuddy
 
 import android.content.Intent
+import android.graphics.Color
 import android.os.Bundle
-import androidx.navigation3.runtime.NavKey
-import com.xblackbytesx.slopbuddy.notify.Notifier
-import com.xblackbytesx.slopbuddy.ui.AgentKey
-import com.xblackbytesx.slopbuddy.ui.ChatKey
-import com.xblackbytesx.slopbuddy.ui.HomeKey
-import com.xblackbytesx.slopbuddy.ui.SessionKey
-import com.xblackbytesx.slopbuddy.ui.ShareKey
-import com.xblackbytesx.slopbuddy.share.ShareIntents
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.launch
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.navigation3.runtime.NavKey
+import com.xblackbytesx.slopbuddy.notify.Notifier
+import com.xblackbytesx.slopbuddy.share.ShareIntents
+import com.xblackbytesx.slopbuddy.ui.AgentKey
+import com.xblackbytesx.slopbuddy.ui.ChatKey
+import com.xblackbytesx.slopbuddy.ui.HomeKey
+import com.xblackbytesx.slopbuddy.ui.SessionKey
+import com.xblackbytesx.slopbuddy.ui.ShareKey
 import com.xblackbytesx.slopbuddy.ui.SlopBuddyRoot
 import com.xblackbytesx.slopbuddy.ui.theme.SlopBuddyTheme
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
-    /** Shares that arrive while this window is open; only this window follows them. */
-    private val shares = MutableSharedFlow<List<NavKey>>(extraBufferCapacity = 1)
+    /**
+     * Screens this window has to open: a notification tap, or a share that
+     * arrives while it is open. A channel, so one sent before the first frame
+     * waits for it; per window, so a share's window never moves another.
+     */
+    private val opens = Channel<List<NavKey>>(Channel.BUFFERED)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+            statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
         val graph = graph
@@ -43,7 +50,7 @@ class MainActivity : ComponentActivity() {
             val theme by graph.prefs.theme.collectAsStateWithLifecycle()
             val trueBlack by graph.prefs.trueBlack.collectAsStateWithLifecycle()
             SlopBuddyTheme(theme, trueBlack) {
-                SlopBuddyRoot(graph, start = shared ?: listOf(HomeKey), opens = shares)
+                SlopBuddyRoot(graph, start = shared ?: listOf(HomeKey), opens = opens.receiveAsFlow())
             }
         }
     }
@@ -51,7 +58,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         val shared = shareKeys(intent)
-        if (shared != null) shares.tryEmit(shared) else openFrom(intent)
+        if (shared != null) opens.trySend(shared) else openFrom(intent)
     }
 
     /**
@@ -72,7 +79,7 @@ class MainActivity : ComponentActivity() {
         val agentId = intent.getStringExtra(Notifier.OPEN_AGENT)
         val sessionId = intent.getStringExtra(Notifier.OPEN_SESSION)
         val chatId = intent.getStringExtra(Notifier.OPEN_CHAT)
-        graph.scope.launch {
+        lifecycleScope.launch {
             val keys: List<NavKey> = when {
                 agentId != null && sessionId != null -> {
                     graph.agents.load()
@@ -85,7 +92,7 @@ class MainActivity : ComponentActivity() {
                 }
                 else -> return@launch
             }
-            graph.opens.emit(keys)
+            opens.send(keys)
         }
     }
 }

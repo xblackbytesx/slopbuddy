@@ -2,7 +2,7 @@
 // Copyright (C) 2026 xblackbytesx
 
 // Generates app/src/main/generated/baselineProfiles/baseline-prof.txt by
-// driving Ballista on a connected phone: `make baseline-profile`.
+// driving SlopBuddy on a connected phone: `make baseline-profile`.
 plugins {
     alias(libs.plugins.android.test)
     alias(libs.plugins.baselineprofile)

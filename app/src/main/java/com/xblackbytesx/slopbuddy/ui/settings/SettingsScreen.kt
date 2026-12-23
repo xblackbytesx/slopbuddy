@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -25,8 +26,6 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -37,30 +36,31 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import com.xblackbytesx.slopbuddy.AppGraph
 import com.xblackbytesx.slopbuddy.BuildConfig
+import com.xblackbytesx.slopbuddy.Legal
 import com.xblackbytesx.slopbuddy.agents.Activity
 import com.xblackbytesx.slopbuddy.data.Agent
 import com.xblackbytesx.slopbuddy.data.ChatServer
 import com.xblackbytesx.slopbuddy.data.ServerKind
 import com.xblackbytesx.slopbuddy.ui.AddServerKey
 import com.xblackbytesx.slopbuddy.ui.BackupKey
-import com.xblackbytesx.slopbuddy.ui.RestoreKey
-import com.xblackbytesx.slopbuddy.Legal
 import com.xblackbytesx.slopbuddy.ui.LicensesKey
 import com.xblackbytesx.slopbuddy.ui.LocalNav
-import com.xblackbytesx.slopbuddy.ui.chats.ModelPortrait
+import com.xblackbytesx.slopbuddy.ui.RestoreKey
 import com.xblackbytesx.slopbuddy.ui.agents.hostOf
+import com.xblackbytesx.slopbuddy.ui.chats.ModelPortrait
 import com.xblackbytesx.slopbuddy.ui.common.Portrait
 import com.xblackbytesx.slopbuddy.ui.common.SirSlopALot
 import com.xblackbytesx.slopbuddy.ui.common.TopBar
 import com.xblackbytesx.slopbuddy.ui.common.notificationsAllowed
 import com.xblackbytesx.slopbuddy.ui.common.openNotificationSettings
-import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.currentStateAsState
 import com.xblackbytesx.slopbuddy.ui.theme.Slop
 import com.xblackbytesx.slopbuddy.ui.theme.SlopShapes
 import com.xblackbytesx.slopbuddy.ui.theme.ThemeMode
@@ -71,6 +71,7 @@ fun SettingsScreen(graph: AppGraph) {
     val theme by graph.prefs.theme.collectAsStateWithLifecycle()
     val agents by graph.hub.agents.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+    var problem by remember { mutableStateOf<String?>(null) }
     var forgetting by remember { mutableStateOf<Agent?>(null) }
     val servers by graph.servers.servers.collectAsStateWithLifecycle()
     var removing by remember { mutableStateOf<ChatServer?>(null) }
@@ -88,6 +89,8 @@ fun SettingsScreen(graph: AppGraph) {
             verticalArrangement = Arrangement.spacedBy(28.dp),
         ) {
             Text("Settings", style = MaterialTheme.typography.displaySmall, color = p.ink)
+
+            problem?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = p.attention) }
 
             Section("Look") {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -250,11 +253,7 @@ fun SettingsScreen(graph: AppGraph) {
             confirmButton = {
                 TextButton(onClick = {
                     forgetting = null
-                    scope.launch {
-                        graph.hub.forget(agent.id)
-                        graph.hub.sessionModels.forgetAgent(agent.id)
-                        graph.agents.remove(agent.id)
-                    }
+                    scope.launch { problem = if (graph.removeAgent(agent.id)) null else notRemoved(agent.name) }
                 }) { Text("Forget", color = p.attention) }
             },
             dismissButton = { TextButton(onClick = { forgetting = null }) { Text("Cancel") } },
@@ -268,16 +267,15 @@ fun SettingsScreen(graph: AppGraph) {
             confirmButton = {
                 TextButton(onClick = {
                     removing = null
-                    scope.launch {
-                        graph.chatHub.forgetServer(server.id)
-                        graph.servers.remove(server.id)
-                    }
+                    scope.launch { problem = if (graph.removeServer(server.id)) null else notRemoved(server.name) }
                 }) { Text("Remove", color = p.attention) }
             },
             dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
         )
     }
 }
+
+private fun notRemoved(name: String) = "This phone couldn't remove $name. Is its storage full?"
 
 @Composable
 private fun Section(title: String, content: @Composable () -> Unit) {

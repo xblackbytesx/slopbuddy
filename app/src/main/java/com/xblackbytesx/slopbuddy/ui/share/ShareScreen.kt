@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.Icon
@@ -33,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -51,6 +53,7 @@ import com.xblackbytesx.slopbuddy.ui.ChatKey
 import com.xblackbytesx.slopbuddy.ui.LocalNav
 import com.xblackbytesx.slopbuddy.ui.SessionKey
 import com.xblackbytesx.slopbuddy.ui.chats.ModelPortrait
+import com.xblackbytesx.slopbuddy.ui.chats.displayName
 import com.xblackbytesx.slopbuddy.ui.common.EmptyState
 import com.xblackbytesx.slopbuddy.ui.common.PhotoThumb
 import com.xblackbytesx.slopbuddy.ui.common.Portrait
@@ -182,15 +185,15 @@ fun ShareScreen(graph: AppGraph, draftId: String) {
                 }
                 item(key = "newchat") {
                     SpaceTheme(Space.CHATS) {
-                        TargetRow("New chat", null, leading = { NewIcon(androidx.compose.foundation.shape.CircleShape) }, enabled = ready, onClick = { nav.replaceWith(ChatKey(null, d.id)) })
+                        TargetRow("New chat", null, leading = { NewIcon(CircleShape) }, enabled = ready, onClick = { nav.replaceWith(ChatKey(null, d.id)) })
                     }
                 }
                 items(chats, key = { "c:${it.id}" }) { c ->
                     SpaceTheme(Space.CHATS) {
                         TargetRow(
                             title = c.title,
-                            subtitle = c.modelTitle ?: c.model,
-                            leading = { ModelPortrait(c.model, 32.dp) },
+                            subtitle = displayName(c.model, c.modelTitle),
+                            leading = { ModelPortrait(displayName(c.model, c.modelTitle), 32.dp) },
                             enabled = ready,
                             onClick = { nav.replaceWith(ChatKey(c.id, d.id)) },
                         )
@@ -289,7 +292,7 @@ private fun TargetRow(
 }
 
 @Composable
-private fun NewIcon(shape: androidx.compose.ui.graphics.Shape) {
+private fun NewIcon(shape: Shape) {
     Box(Modifier.size(32.dp).clip(shape).background(Slop.space.accentSoft), contentAlignment = Alignment.Center) {
         Icon(Icons.Rounded.Add, contentDescription = null, tint = Slop.space.accent, modifier = Modifier.size(20.dp))
     }

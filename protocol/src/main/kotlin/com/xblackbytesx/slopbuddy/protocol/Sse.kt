@@ -13,7 +13,8 @@ data class SseEvent(val id: String?, val event: String?, val data: String)
  * Incremental SSE reader per the HTML spec: `data:` lines join with `\n`,
  * a blank line dispatches, `id:` and `event:` apply to the event being
  * built, lines starting with `:` are comments. Handles CRLF, LF and CR.
- * Memory is bounded by [maxEventBytes]; a larger event is a protocol error.
+ * Memory is bounded by [maxEventBytes]; a larger event is a protocol error,
+ * found while it arrives and not only at its end.
  */
 class SseReader(private val source: BufferedSource, private val maxEventBytes: Int = 4 * 1024 * 1024) {
     private var id: String? = null
@@ -57,8 +58,15 @@ class SseReader(private val source: BufferedSource, private val maxEventBytes: I
 
     private fun readLine(): String? {
         if (source.exhausted()) return null
-        val idx = source.indexOfElement(NEWLINES)
-        if (idx == -1L) return source.readUtf8().also { checkLength(it.length.toLong()) }
+        var searched = 0L
+        var idx: Long
+        while (true) {
+            idx = source.buffer.indexOfElement(NEWLINES, searched)
+            if (idx != -1L) break
+            searched = source.buffer.size
+            checkLength(searched)
+            if (!source.request(searched + 1)) return source.readUtf8()
+        }
         checkLength(idx)
         val line = source.readUtf8(idx)
         val terminator = source.readByte()

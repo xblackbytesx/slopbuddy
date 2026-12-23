@@ -7,12 +7,15 @@ import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import androidx.core.net.toUri
+import com.xblackbytesx.slopbuddy.data.JsonFile
 import com.xblackbytesx.slopbuddy.security.SecretCodec
 import com.xblackbytesx.slopbuddy.security.SecretUnavailable
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
 import java.util.Base64
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,7 +25,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 /**
  * Where automatic backups go: a folder you picked. A file is written as
@@ -71,19 +73,6 @@ class SafFolder(private val resolver: ContentResolver, private val tree: Uri) : 
     }
 }
 
-/** A plain directory; for tests. */
-class FileFolder(private val dir: File) : BackupFolder {
-    override fun create(name: String): OutputStream {
-        dir.mkdirs()
-        return File(dir, "$name.partial").outputStream()
-    }
-    override fun commit(name: String) {
-        if (!File(dir, "$name.partial").renameTo(File(dir, name))) throw IOException("rename failed")
-    }
-    override fun names(): List<String> = dir.list()?.toList().orEmpty()
-    override fun delete(name: String) { File(dir, name).delete() }
-}
-
 data class AutoState(
     val on: Boolean = false,
     val folder: String? = null,
@@ -107,7 +96,7 @@ data class AutoState(
  * more: no alarms, no wake-ups (decision 28). The newest [KEEP] stay.
  */
 class AutoBackup(
-    private val dir: File,
+    dir: File,
     private val secrets: SecretCodec,
     private val backups: Backups,
     private val folderFor: (Uri) -> BackupFolder,
@@ -129,12 +118,12 @@ class AutoBackup(
         override fun toString() = "Saved($tree, last=$last)" // never the sealed key
     }
 
-    private val file = File(dir, "auto-backup.json")
+    private val file = JsonFile(File(dir, "auto-backup.json"), Saved.serializer())
     private val mutex = Mutex()
     private val _state = MutableStateFlow(AutoState())
     val state: StateFlow<AutoState> = _state.asStateFlow()
 
-    suspend fun load() = withContext(Dispatchers.IO) { publish(read()) }
+    suspend fun load() = mutex.withLock { publish(file.read()) }
 
     /** Turns automatic backups on for [tree] and makes the first one now. */
     suspend fun setUp(tree: Uri, passphrase: String, params: KdfParams = KdfParams()) {
@@ -145,59 +134,71 @@ class AutoBackup(
             memoryKiB = params.memoryKiB,
             iterations = params.iterations,
             parallelism = params.parallelism,
-            sealedKey = Base64.getEncoder().encodeToString(secrets.seal(key.key, AAD)),
+            sealedKey = withContext(Dispatchers.IO) { Base64.getEncoder().encodeToString(secrets.seal(key.key, AAD)) },
         )
         mutex.withLock {
-            read()?.let { old -> if (old.tree != saved.tree) release(Uri.parse(old.tree)) }
+            file.read()?.let { old -> if (old.tree != saved.tree) release(old.tree.toUri()) }
             save(saved)
         }
         runNow()
     }
 
     suspend fun turnOff() = mutex.withLock {
-        withContext(Dispatchers.IO) {
-            read()?.let { release(Uri.parse(it.tree)) }
-            file.delete()
-            publish(null)
-        }
+        file.read()?.let { release(it.tree.toUri()) }
+        file.delete()
+        publish(null)
     }
 
     /** When you leave the app: backs up if the last one is a day old. */
     suspend fun runIfDue() {
-        val s = withContext(Dispatchers.IO) { read() } ?: return
+        val s = mutex.withLock { file.read() } ?: return
         if (s.last == null || clock() - s.last >= DAY) runNow()
     }
 
-    suspend fun runNow(): Boolean = mutex.withLock {
-        val s = withContext(Dispatchers.IO) { read() } ?: return@withLock false
-        _state.update { it.copy(running = true) }
-        val problem = withContext(Dispatchers.IO) {
+    suspend fun runNow() {
+        mutex.withLock {
+            val s = file.read() ?: return
+            _state.update { it.copy(running = true) }
             try {
-                val raw = secrets.open(Base64.getDecoder().decode(s.sealedKey), AAD)
-                val key = BackupCrypto.MasterKey(KdfParams(s.memoryKiB, s.iterations, s.parallelism), Base64.getDecoder().decode(s.salt), raw)
-                val folder = folderFor(Uri.parse(s.tree))
-                val name = Backups.fileName(clock(), auto = true)
-                try {
-                    backups.write(folder.create(name), key, setOf(Section.CONFIG, Section.CHATS))
-                    folder.commit(name)
-                } catch (e: Exception) {
-                    runCatching { folder.delete("$name.partial") }
-                    throw e
-                }
-                prune(folder)
-                null
+                val problem = withContext(Dispatchers.IO) { problemWriting(s) }
+                save(if (problem == null) s.copy(last = clock(), problem = null) else s.copy(problem = problem))
             } catch (e: SecretUnavailable) {
-                "This phone can't open the backup key. Set up automatic backups again."
-            } catch (e: SecurityException) {
-                "SlopBuddy can no longer use the folder. Pick it again."
-            } catch (e: Exception) {
-                "The last automatic backup failed: can't write to the folder."
+                // The phone was locked while you left: nothing is wrong, the next time you leave does it.
+            } catch (e: IOException) {
+                // The disk is full, so not even the outcome can be saved.
+                _state.update { it.copy(problem = "The last automatic backup failed: this phone's storage is full.") }
+            } finally {
+                _state.update { it.copy(running = false) }
             }
         }
-        val next = if (problem == null) s.copy(last = clock(), problem = null) else s.copy(problem = problem)
-        withContext(Dispatchers.IO) { save(next) }
-        problem == null
     }
+
+    /** Makes one backup. Returns what went wrong, for you to read, or null; a locked phone throws [SecretUnavailable]. */
+    private suspend fun problemWriting(s: Saved): String? =
+        try {
+            val raw = secrets.open(Base64.getDecoder().decode(s.sealedKey), AAD)
+            val key = BackupCrypto.MasterKey(KdfParams(s.memoryKiB, s.iterations, s.parallelism), Base64.getDecoder().decode(s.salt), raw)
+            val folder = folderFor(s.tree.toUri())
+            val name = Backups.fileName(clock(), auto = true)
+            try {
+                backups.write(folder.create(name), key, setOf(Section.CONFIG, Section.CHATS))
+                folder.commit(name)
+            } catch (e: Exception) {
+                try { folder.delete("$name.partial") } catch (_: Exception) { /* The next prune clears it. */ }
+                throw e
+            }
+            prune(folder)
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SecretUnavailable) {
+            if (e.temporary) throw e
+            "This phone can't open the backup key or a saved connection's key. Enter those keys again, then set up automatic backups again."
+        } catch (e: SecurityException) {
+            "SlopBuddy can no longer use the folder. Pick it again."
+        } catch (e: Exception) {
+            "The last automatic backup failed: can't write to the folder."
+        }
 
     /** Keeps the newest [KEEP] automatic backups and clears leftovers of an interrupted one. */
     private fun prune(folder: BackupFolder) {
@@ -206,18 +207,13 @@ class AutoBackup(
         names.filter { it.startsWith(PREFIX) && it.endsWith(".slopbak") }.sortedDescending().drop(KEEP).forEach(folder::delete)
     }
 
-    private fun read(): Saved? = runCatching { json.decodeFromString(Saved.serializer(), file.readText()) }.getOrNull()
-
-    private fun save(s: Saved) {
-        dir.mkdirs()
-        val tmp = File(dir, "auto-backup.json.tmp")
-        tmp.writeText(json.encodeToString(Saved.serializer(), s))
-        if (!tmp.renameTo(file)) throw IOException("can't save auto backup settings")
+    private suspend fun save(s: Saved) {
+        file.write(s)
         publish(s)
     }
 
     private fun publish(s: Saved?) {
-        _state.value = if (s == null) AutoState() else AutoState(on = true, folder = describeFolder(Uri.parse(s.tree)), last = s.last, problem = s.problem)
+        _state.value = if (s == null) AutoState() else AutoState(on = true, folder = describeFolder(s.tree.toUri()), last = s.last, problem = s.problem)
     }
 
     companion object {
@@ -225,7 +221,6 @@ class AutoBackup(
         const val DAY = 86_400_000L
         private const val PREFIX = "slopbuddy-auto-"
         private const val AAD = "auto-backup"
-        private val json = Json { ignoreUnknownKeys = true }
 
         /** What a picked folder needs to stay usable after a restart. */
         const val TREE_FLAGS = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION

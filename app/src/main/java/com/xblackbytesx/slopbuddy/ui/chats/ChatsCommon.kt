@@ -8,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.Dp
 import com.xblackbytesx.slopbuddy.agents.Activity
+import com.xblackbytesx.slopbuddy.data.AgentStore
 import com.xblackbytesx.slopbuddy.data.ServerKind
 import com.xblackbytesx.slopbuddy.protocol.openai.ModelEntry
 import com.xblackbytesx.slopbuddy.ui.common.Portrait
@@ -18,7 +19,7 @@ import com.xblackbytesx.slopbuddy.ui.common.Portrait
  * same in every chat.
  */
 @Composable
-fun ModelPortrait(name: String, size: Dp, writing: Boolean = false, modifier: Modifier = Modifier) {
+fun ModelPortrait(name: String, size: Dp, modifier: Modifier = Modifier, writing: Boolean = false) {
     Portrait(
         name = name,
         hue = hueOf(name),
@@ -29,7 +30,7 @@ fun ModelPortrait(name: String, size: Dp, writing: Boolean = false, modifier: Mo
     )
 }
 
-fun hueOf(name: String): Int = name.lowercase().fold(7) { h, c -> h * 31 + c.code }.mod(6)
+fun hueOf(name: String): Int = name.lowercase().fold(7) { h, c -> h * 31 + c.code }.mod(AgentStore.HUES)
 
 /**
  * How a model is called on screen: a Converge persona by its title, a

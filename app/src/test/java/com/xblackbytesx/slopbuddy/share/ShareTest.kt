@@ -60,6 +60,9 @@ class ShareTest {
         assertEquals(10, share.images.size)
         assertEquals(2, share.dropped)
 
+        // An address inside this app's own storage is never read for another app.
+        val own = Intent(Intent.ACTION_SEND).setType("image/jpeg").putExtra(Intent.EXTRA_STREAM, Uri.parse("file:///data/data/x/no_backup/agents.json"))
+        assertNull(ShareIntents.parse(own))
         assertNull(ShareIntents.parse(Intent(Intent.ACTION_VIEW)))
         assertNull(ShareIntents.parse(Intent(Intent.ACTION_SEND).setType("text/plain")))
     }

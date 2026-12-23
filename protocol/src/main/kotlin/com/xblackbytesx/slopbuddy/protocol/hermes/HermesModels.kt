@@ -13,7 +13,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
 // Shapes follow hermes-agent gateway/platforms/api_server*.py (v1.0.0,
@@ -52,12 +51,9 @@ data class HermesCapabilities(
 data class HermesSession(
     val id: String,
     val source: String? = null,
-    val model: String? = null,
     val title: String? = null,
     @SerialName("started_at") val startedAt: Double? = null,
     @SerialName("last_active") val lastActive: Double? = null,
-    @SerialName("message_count") val messageCount: Int? = null,
-    @SerialName("tool_call_count") val toolCallCount: Int? = null,
     val preview: String? = null,
     val pinned: Boolean = false,
     val archived: Boolean = false,
@@ -67,8 +63,6 @@ data class HermesSession(
 @Serializable
 data class HermesSessionPage(
     val data: List<HermesSession> = emptyList(),
-    val limit: Int? = null,
-    val offset: Int? = null,
     @SerialName("has_more") val hasMore: Boolean = false,
 )
 
@@ -83,10 +77,8 @@ data class HermesMessage(
     @SerialName("tool_name") val toolName: String? = null,
     @SerialName("tool_calls") val toolCalls: JsonElement? = null,
     @SerialName("tool_call_id") val toolCallId: String? = null,
-    val timestamp: Double? = null,
     val reasoning: String? = null,
     @SerialName("reasoning_content") val reasoningContent: String? = null,
-    @SerialName("display_kind") val displayKind: String? = null,
 ) {
     /** Plain text of [content], whether a string or OpenAI-style content parts. */
     val text: String
@@ -109,16 +101,13 @@ data class HermesMessage(
         get() = (toolCalls as? JsonArray).orEmpty().mapNotNull { call ->
             val obj = call as? JsonObject ?: return@mapNotNull null
             val fn = obj["function"] as? JsonObject
-            val name = fn?.get("name")?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            val name = fn?.str("name") ?: return@mapNotNull null
             obj.str("id") to name
         }
 
-    /** Names of the tools an assistant message asked for. */
-    val requestedTools: List<String>
-        get() = requestedToolCalls.map { it.second }
-
-    val stableId: String
-        get() = (id as? JsonPrimitive)?.contentOrNull ?: "${role}@${timestamp ?: 0.0}"
+    /** Hermes's own id for the message, when it gives one. */
+    val savedId: String?
+        get() = (id as? JsonPrimitive)?.contentOrNull
 }
 
 @Serializable
@@ -131,7 +120,6 @@ data class HermesMessagePage(
 data class RunAccepted(
     @SerialName("run_id") val runId: String,
     val status: String? = null,
-    val replayed: Boolean = false,
 )
 
 @Serializable
@@ -139,10 +127,8 @@ data class RunStatus(
     @SerialName("run_id") val runId: String? = null,
     val status: String? = null,
     @SerialName("session_id") val sessionId: String? = null,
-    @SerialName("last_event") val lastEvent: String? = null,
     val error: String? = null,
     val output: String? = null,
-    val approval: JsonObject? = null,
 ) {
     val isTerminal: Boolean get() = status in RunState.TERMINAL
 }
@@ -178,17 +164,14 @@ sealed interface RunEvent {
         val callId: String?,
     ) : RunEvent
     data class ApprovalRequested(override val seq: Long?, val request: ApprovalRequest) : RunEvent
-    data class ApprovalResolved(override val seq: Long?, val choice: String?, val requestId: String?) : RunEvent
+    data class ApprovalResolved(override val seq: Long?, val requestId: String?) : RunEvent
     data class Status(override val seq: Long?, val name: String) : RunEvent
     data class Completed(override val seq: Long?, val output: String?) : RunEvent
     data class Failed(override val seq: Long?, val error: String?) : RunEvent
-    data class Cancelled(override val seq: Long?, val interrupted: Boolean) : RunEvent
+    data class Cancelled(override val seq: Long?) : RunEvent
     /** The server dropped old events; the transcript must be reloaded afterwards. */
     data class ReplayTruncated(override val seq: Long?) : RunEvent
-    data class Unknown(override val seq: Long?, val name: String, val payload: JsonObject) : RunEvent
-
-    val isTerminal: Boolean
-        get() = this is Completed || this is Failed || this is Cancelled
+    data class Unknown(override val seq: Long?, val name: String) : RunEvent
 }
 
 /** An approval prompt. [command] arrives already redacted by Hermes. */
@@ -204,16 +187,16 @@ internal fun contentText(content: JsonElement?): String = when (content) {
     is JsonPrimitive -> content.contentOrNull.orEmpty()
     is JsonArray -> content.mapNotNull { part ->
         val obj = part as? JsonObject ?: return@mapNotNull null
-        when (obj["type"]?.jsonPrimitive?.contentOrNull) {
-            "text", "input_text", "output_text", null -> obj["text"]?.jsonPrimitive?.contentOrNull
+        when (obj.str("type")) {
+            "text", "input_text", "output_text", null -> obj.str("text")
             else -> null
         }
     }.joinToString("\n")
-    is JsonObject -> content["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    is JsonObject -> content.str("text").orEmpty()
 }
 
 internal fun imagePartCount(content: JsonElement?): Int = (content as? JsonArray).orEmpty().count { part ->
-    (part as? JsonObject)?.get("type")?.jsonPrimitive?.contentOrNull in setOf("image_url", "input_image")
+    (part as? JsonObject)?.str("type") in setOf("image_url", "input_image")
 }
 
 /** Hermes's notes for photos in a saved message: `[Image attached at: …]` or `[Image attached: …]`. */

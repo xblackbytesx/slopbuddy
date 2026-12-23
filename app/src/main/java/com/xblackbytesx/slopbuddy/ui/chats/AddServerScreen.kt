@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -20,22 +19,11 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedSecureTextField
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -48,7 +36,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.xblackbytesx.slopbuddy.AppGraph
@@ -58,11 +45,17 @@ import com.xblackbytesx.slopbuddy.protocol.AddressPolicy
 import com.xblackbytesx.slopbuddy.protocol.WireError
 import com.xblackbytesx.slopbuddy.protocol.openai.OpenAiClient
 import com.xblackbytesx.slopbuddy.protocol.openai.OpenAiEndpoint
+import com.xblackbytesx.slopbuddy.security.SecretUnavailable
 import com.xblackbytesx.slopbuddy.ui.LocalNav
+import com.xblackbytesx.slopbuddy.ui.common.FormField
+import com.xblackbytesx.slopbuddy.ui.common.SecretField
 import com.xblackbytesx.slopbuddy.ui.common.TopBar
+import com.xblackbytesx.slopbuddy.ui.common.addressProblem
 import com.xblackbytesx.slopbuddy.ui.common.rememberLocalNetworkGate
+import com.xblackbytesx.slopbuddy.ui.common.rememberSecretState
 import com.xblackbytesx.slopbuddy.ui.theme.Slop
 import com.xblackbytesx.slopbuddy.ui.theme.SlopShapes
+import java.io.IOException
 import kotlinx.coroutines.launch
 
 /**
@@ -76,9 +69,8 @@ fun AddServerScreen(graph: AppGraph) {
     val gate = rememberLocalNetworkGate()
     val name = rememberTextFieldState()
     val address = rememberTextFieldState()
-    val key = rememberTextFieldState()
+    val key = rememberSecretState()
     var kind by rememberSaveable { mutableStateOf(ServerKind.CONVERGE) }
-    var showKey by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val parsed = AddressPolicy.parse(address.text.toString())
@@ -118,6 +110,10 @@ fun AddServerScreen(graph: AppGraph) {
                 }
                 graph.servers.add(displayName, kind, url.toString().trimEnd('/'), apiKey)
                 nav.back()
+            } catch (e: SecretUnavailable) {
+                error = "This phone couldn't lock the key away. Unlock it and try again."
+            } catch (e: IOException) {
+                error = "This phone couldn't save the server. Is its storage full?"
             } finally {
                 busy = false
             }
@@ -147,35 +143,17 @@ fun AddServerScreen(graph: AppGraph) {
                 style = MaterialTheme.typography.bodySmall,
                 color = p.inkMuted,
             )
-            Field(name, "Name", if (kind == ServerKind.CONVERGE) "Converge" else "Home server", ImeAction.Next)
-            Field(
-                address, "API address", "https://converge.example.org/v1", ImeAction.Next, KeyboardType.Uri,
+            FormField(name, "Name", if (kind == ServerKind.CONVERGE) "Converge" else "Home server", SlopShapes.chatInput)
+            FormField(
+                address, "API address", "https://converge.example.org/v1", SlopShapes.chatInput, keyboard = KeyboardType.Uri,
                 supporting = when (val r = parsed) {
                     is AddressPolicy.Result.Ok ->
                         if (r.cleartext) "Plain http is only allowed on your own network or VPN." else "As the server's docs give it, /v1 included."
-                    is AddressPolicy.Result.Rejected -> when (r.reason) {
-                        AddressPolicy.Reason.EMPTY -> "As the server's docs give it, /v1 included."
-                        AddressPolicy.Reason.CLEARTEXT_PUBLIC -> "Use https. Plain http is only allowed for local and VPN addresses."
-                        AddressPolicy.Reason.CREDENTIALS_IN_URL -> "Leave the user name and password out of the address."
-                        AddressPolicy.Reason.QUERY_OR_FRAGMENT -> "Just the address, without ? or #."
-                        AddressPolicy.Reason.MALFORMED -> "That doesn't look like an address."
-                    }
+                    is AddressPolicy.Result.Rejected -> addressProblem(r.reason) ?: "As the server's docs give it, /v1 included."
                 },
                 isError = parsed is AddressPolicy.Result.Rejected && parsed.reason != AddressPolicy.Reason.EMPTY,
             )
-            OutlinedSecureTextField(
-                state = key,
-                label = { Text("Key (optional)") },
-                textObfuscationMode = if (showKey) TextObfuscationMode.Visible else TextObfuscationMode.RevealLastTyped,
-                supportingText = { Text("It stays encrypted on this phone. Leave empty for a server without keys.") },
-                trailingIcon = {
-                    IconButton(onClick = { showKey = !showKey }) {
-                        Icon(if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, contentDescription = if (showKey) "Hide key" else "Show key")
-                    }
-                },
-                shape = SlopShapes.chatInput,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            SecretField(key, "Key (optional)", "key", "It stays encrypted on this phone. Leave empty for a server without keys.", SlopShapes.chatInput)
             AnimatedVisibility(error != null) {
                 Text(error.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = p.attention)
             }
@@ -191,29 +169,5 @@ fun AddServerScreen(graph: AppGraph) {
                 }
             }
         }
-        Spacer(Modifier.height(0.dp))
     }
-}
-
-@Composable
-private fun Field(
-    state: TextFieldState,
-    label: String,
-    placeholder: String,
-    ime: ImeAction,
-    keyboard: KeyboardType = KeyboardType.Text,
-    supporting: String? = null,
-    isError: Boolean = false,
-) {
-    OutlinedTextField(
-        state = state,
-        label = { Text(label) },
-        placeholder = { Text(placeholder, color = Slop.palette.inkFaint) },
-        lineLimits = TextFieldLineLimits.SingleLine,
-        keyboardOptions = KeyboardOptions(imeAction = ime, keyboardType = keyboard, autoCorrectEnabled = false),
-        supportingText = supporting?.let { { Text(it) } },
-        isError = isError,
-        shape = SlopShapes.chatInput,
-        modifier = Modifier.fillMaxWidth(),
-    )
 }

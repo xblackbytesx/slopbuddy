@@ -111,12 +111,13 @@ class Notifier(private val context: Context) {
     fun answered(chatId: String, reply: Reply, chatTitle: String) {
         val id = idFor("chat", chatId)
         val failed = reply.phase == ReplyPhase.FAILED
+        val body = if (failed) reply.error ?: "The answer failed." else plainPreview(reply.text)
         manager.notify(
             id,
             base(CH_ANSWERS, openChat(chatId, id))
                 .setContentTitle(chatTitle)
-                .setContentText(if (failed) reply.error ?: "The answer failed." else firstLine(plainPreview(reply.text)))
-                .setStyle(Notification.BigTextStyle().bigText(if (failed) reply.error ?: "The answer failed." else plainPreview(reply.text)))
+                .setContentText(firstLine(body))
+                .setStyle(Notification.BigTextStyle().bigText(body))
                 .setPublicVersion(public("A chat answer is ready"))
                 .build(),
         )
@@ -202,18 +203,19 @@ class Notifier(private val context: Context) {
          * characters (Android folds the rest anyway).
          */
         fun plainPreview(markdown: String): String {
-            val lines = markdown.lineSequence()
+            // Only the start is shown, so only the start is worked through.
+            val lines = markdown.take(4_000).lineSequence()
                 .filterNot { it.trimStart().startsWith("```") }
-                .map { line ->
-                    line.trimEnd()
-                        .replace(Regex("^\\s{0,3}#{1,6}\\s+"), "")
-                        .replace(Regex("^(\\s*)[-*+]\\s+"), "$1• ")
-                        .replace(Regex("\\*\\*|__|`"), "")
-                        .replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "$1")
-                }
-            val text = lines.joinToString("\n").replace(Regex("\n{3,}"), "\n\n").trim()
+                .map { line -> line.trimEnd().replace(HEADING, "").replace(BULLET, "$1• ").replace(MARKS, "").replace(LINK, "$1") }
+            val text = lines.joinToString("\n").replace(BLANK_LINES, "\n\n").trim()
             return if (text.length <= 1000) text else text.take(999).trimEnd() + "…"
         }
+
+        private val HEADING = Regex("^\\s{0,3}#{1,6}\\s+")
+        private val BULLET = Regex("^(\\s*)[-*+]\\s+")
+        private val MARKS = Regex("\\*\\*|__|`")
+        private val LINK = Regex("\\[([^\\]]+)]\\([^)]*\\)")
+        private val BLANK_LINES = Regex("\n{3,}")
 
         private fun firstLine(text: String): String =
             text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }?.take(120).orEmpty()

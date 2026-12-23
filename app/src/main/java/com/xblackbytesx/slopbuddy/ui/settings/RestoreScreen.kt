@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -38,10 +37,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xblackbytesx.slopbuddy.AppGraph
 import com.xblackbytesx.slopbuddy.backup.BackupError
 import com.xblackbytesx.slopbuddy.backup.Preview
+import com.xblackbytesx.slopbuddy.backup.RestoreInterrupted
 import com.xblackbytesx.slopbuddy.backup.Restored
 import com.xblackbytesx.slopbuddy.backup.Section
 import com.xblackbytesx.slopbuddy.ui.LocalNav
 import com.xblackbytesx.slopbuddy.ui.common.TopBar
+import com.xblackbytesx.slopbuddy.ui.common.rememberSecretState
 import com.xblackbytesx.slopbuddy.ui.theme.Slop
 import com.xblackbytesx.slopbuddy.ui.theme.SlopShapes
 import java.time.Instant
@@ -84,8 +85,11 @@ class RestoreViewModel(private val graph: AppGraph) : ViewModel() {
         _ui.value = _ui.value.copy(busy = "Opening…", error = null)
         viewModelScope.launch {
             _ui.value = try {
-                val input = withContext(Dispatchers.IO) { graph.resolver.openInputStream(uri) } ?: throw BackupError.NotABackup()
-                _ui.value.copy(busy = null, preview = graph.backups.preview(input, passphrase))
+                val preview = withContext(Dispatchers.IO) {
+                    val input = graph.resolver.openInputStream(uri) ?: throw BackupError.NotABackup()
+                    graph.backups.preview(input, passphrase)
+                }
+                _ui.value.copy(busy = null, preview = preview)
             } catch (e: Exception) {
                 _ui.value.copy(busy = null, error = describe(e))
             }
@@ -97,10 +101,14 @@ class RestoreViewModel(private val graph: AppGraph) : ViewModel() {
         val uri = state.file ?: return
         val preview = state.preview ?: return
         _ui.value = state.copy(busy = "Restoring…", error = null)
-        viewModelScope.launch {
+        // Goes on if you leave the screen, so it never stops between two chats.
+        graph.scope.launch {
             _ui.value = try {
-                val input = withContext(Dispatchers.IO) { graph.resolver.openInputStream(uri) } ?: throw BackupError.Damaged()
-                _ui.value.copy(busy = null, done = graph.backups.restore(input, preview.key, sections))
+                val done = withContext(Dispatchers.IO) {
+                    val input = graph.resolver.openInputStream(uri) ?: throw BackupError.Damaged()
+                    graph.backups.restore(input, preview.key, sections)
+                }
+                _ui.value.copy(busy = null, done = done)
             } catch (e: Exception) {
                 _ui.value.copy(busy = null, error = describe(e))
             }
@@ -113,6 +121,7 @@ class RestoreViewModel(private val graph: AppGraph) : ViewModel() {
             is BackupError.NotABackup -> "That isn't a SlopBuddy backup."
             is BackupError.TooNew -> "This backup was made by a newer SlopBuddy. Update SlopBuddy first."
             is BackupError.Damaged -> "The backup is damaged or incomplete. Nothing on this phone was changed."
+            is RestoreInterrupted -> "The restore stopped partway, so only some of it is back. Nothing was deleted; unlock the phone, check its free space and restore again."
             else -> "Couldn't read the file. Nothing on this phone was changed."
         }
     }
@@ -129,7 +138,7 @@ fun RestoreScreen(graph: AppGraph) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val nav = LocalNav.current
     val p = Slop.palette
-    val passphrase = rememberTextFieldState()
+    val passphrase = rememberSecretState()
     var config by remember { mutableStateOf(true) }
     var chats by remember { mutableStateOf(true) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.pick(uri) }

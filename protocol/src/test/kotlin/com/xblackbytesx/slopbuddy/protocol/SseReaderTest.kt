@@ -4,8 +4,11 @@
 package com.xblackbytesx.slopbuddy.protocol
 
 import okio.Buffer
+import okio.ForwardingSource
+import okio.buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class SseReaderTest {
@@ -40,6 +43,19 @@ class SseReaderTest {
     @Test fun `the last id carries over to later events`() {
         val events = read("id: 7\ndata: a\n\ndata: b\n\n")
         assertEquals(listOf("7", "7"), events.map { it.id })
+    }
+
+    @Test fun `an endless line is refused while it arrives`() {
+        var sent = 0L
+        val endless = object : ForwardingSource(Buffer()) {
+            override fun read(sink: Buffer, byteCount: Long): Long {
+                sink.writeUtf8("x".repeat(1_000))
+                sent += 1_000
+                check(sent < 1_000_000) { "kept reading" }
+                return 1_000
+            }
+        }
+        assertThrows(WireError.Protocol::class.java) { SseReader(endless.buffer(), maxEventBytes = 10_000).next() }
     }
 
     @Test(expected = WireError.Protocol::class)

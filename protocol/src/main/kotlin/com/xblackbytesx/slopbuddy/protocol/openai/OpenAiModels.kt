@@ -11,14 +11,10 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
-import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
@@ -36,7 +32,6 @@ data class ModelList(val data: List<ModelEntry> = emptyList())
 @Serializable
 data class ModelEntry(
     val id: String,
-    @SerialName("owned_by") val ownedBy: String? = null,
     @SerialName("context_length") val contextLength: Int? = null,
     val converge: ConvergeInfo? = null,
 ) {
@@ -57,7 +52,6 @@ data class ChatMessage(val role: String, val content: String, val images: List<R
     companion object {
         const val USER = "user"
         const val ASSISTANT = "assistant"
-        const val SYSTEM = "system"
     }
 }
 
@@ -88,9 +82,7 @@ object ChatMessageSerializer : KSerializer<ChatMessage> {
     }
 
     override fun deserialize(decoder: Decoder): ChatMessage {
-        val json = decoder as? JsonDecoder ?: throw SerializationException("ChatMessage is JSON only")
-        val o = json.decodeJsonElement().jsonObject
-        return ChatMessage(o["role"]?.jsonPrimitive?.content.orEmpty(), (o["content"] as? JsonPrimitive)?.content.orEmpty())
+        throw SerializationException("ChatMessage is only sent, never read")
     }
 }
 
@@ -140,7 +132,6 @@ data class ChunkChoice(
 data class ChatChunk(
     val choices: List<ChunkChoice> = emptyList(),
     val usage: Usage? = null,
-    val model: String? = null,
 )
 
 /** What a streamed answer is made of, in arrival order. */

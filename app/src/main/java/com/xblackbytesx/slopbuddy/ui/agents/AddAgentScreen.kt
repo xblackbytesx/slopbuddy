@@ -20,24 +20,13 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedSecureTextField
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,14 +45,21 @@ import com.xblackbytesx.slopbuddy.protocol.AddressPolicy
 import com.xblackbytesx.slopbuddy.protocol.WireError
 import com.xblackbytesx.slopbuddy.protocol.hermes.HermesClient
 import com.xblackbytesx.slopbuddy.protocol.hermes.HermesEndpoint
+import com.xblackbytesx.slopbuddy.security.SecretUnavailable
 import com.xblackbytesx.slopbuddy.ui.AgentKey
 import com.xblackbytesx.slopbuddy.ui.LocalNav
+import com.xblackbytesx.slopbuddy.ui.common.FormField
+import com.xblackbytesx.slopbuddy.ui.common.SecretField
 import com.xblackbytesx.slopbuddy.ui.common.SirSlopALot
-import com.xblackbytesx.slopbuddy.ui.common.rememberLocalNetworkGate
 import com.xblackbytesx.slopbuddy.ui.common.TopBar
+import com.xblackbytesx.slopbuddy.ui.common.addressProblem
+import com.xblackbytesx.slopbuddy.ui.common.rememberLocalNetworkGate
+import com.xblackbytesx.slopbuddy.ui.common.rememberSecretState
 import com.xblackbytesx.slopbuddy.ui.theme.Slop
 import com.xblackbytesx.slopbuddy.ui.theme.SlopShapes
+import java.io.IOException
 import kotlinx.coroutines.launch
+import okhttp3.HttpUrl
 
 /** What the connect check found. */
 sealed interface ConnectOutcome {
@@ -77,7 +73,7 @@ sealed interface ConnectOutcome {
  * needs. An agent that accepts requests without a key is refused, because
  * anyone who can reach it can run commands on its machine.
  */
-suspend fun checkAgent(graph: AppGraph, url: okhttp3.HttpUrl, key: String, profile: String?): ConnectOutcome {
+suspend fun checkAgent(graph: AppGraph, url: HttpUrl, key: String, profile: String?): ConnectOutcome {
     val client = HermesClient(HermesEndpoint(url, key, profile), graph.http)
     return try {
         val health = client.health()
@@ -110,9 +106,8 @@ fun AddAgentScreen(graph: AppGraph) {
     val scope = rememberCoroutineScope()
     val name = rememberTextFieldState()
     val address = rememberTextFieldState()
-    val key = rememberTextFieldState()
+    val key = rememberSecretState()
     val profile = rememberTextFieldState()
-    var showKey by rememberSaveable { mutableStateOf(false) }
     var advanced by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -142,6 +137,10 @@ fun AddAgentScreen(graph: AppGraph) {
                         nav.replace(AgentKey(agent.id))
                     }
                 }
+            } catch (e: SecretUnavailable) {
+                error = "This phone couldn't lock the key away. Unlock it and try again."
+            } catch (e: IOException) {
+                error = "This phone couldn't save the agent. Is its storage full?"
             } finally {
                 busy = false
             }
@@ -162,38 +161,20 @@ fun AddAgentScreen(graph: AppGraph) {
                 }
                 SirSlopALot(56.dp)
             }
-            Field(name, "Name", placeholder = "Sir SlopALot", ImeAction.Next)
-            Field(
-                address, "Address", placeholder = "hermes-api.example.org", ImeAction.Next, KeyboardType.Uri,
+            FormField(name, "Name", placeholder = "Sir SlopALot", shape = SlopShapes.agentInput)
+            FormField(
+                address, "Address", placeholder = "hermes-api.example.org", shape = SlopShapes.agentInput, keyboard = KeyboardType.Uri,
                 supporting = when (val r = parsed) {
                     is AddressPolicy.Result.Ok ->
                         if (r.cleartext) "Plain http is only allowed on your own network or VPN. The key travels unencrypted there." else null
-                    is AddressPolicy.Result.Rejected -> when (r.reason) {
-                        AddressPolicy.Reason.EMPTY -> null
-                        AddressPolicy.Reason.CLEARTEXT_PUBLIC -> "Use https. Plain http is only allowed for local and VPN addresses."
-                        AddressPolicy.Reason.CREDENTIALS_IN_URL -> "Leave the user name and password out of the address."
-                        AddressPolicy.Reason.QUERY_OR_FRAGMENT -> "Just the address, without ? or #."
-                        AddressPolicy.Reason.MALFORMED -> "That doesn't look like an address."
-                    }
+                    is AddressPolicy.Result.Rejected -> addressProblem(r.reason)
                 },
                 isError = parsed is AddressPolicy.Result.Rejected && parsed.reason != AddressPolicy.Reason.EMPTY,
             )
-            OutlinedSecureTextField(
-                state = key,
-                label = { Text("Key") },
-                textObfuscationMode = if (showKey) TextObfuscationMode.Visible else TextObfuscationMode.RevealLastTyped,
-                supportingText = { Text("API_SERVER_KEY from Hermes's .env. It stays encrypted on this phone.") },
-                trailingIcon = {
-                    IconButton(onClick = { showKey = !showKey }) {
-                        Icon(if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, contentDescription = if (showKey) "Hide key" else "Show key")
-                    }
-                },
-                shape = SlopShapes.agentInput,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            SecretField(key, "Key", "key", "API_SERVER_KEY from Hermes's .env. It stays encrypted on this phone.", SlopShapes.agentInput)
             TextButton(onClick = { advanced = !advanced }) { Text(if (advanced) "Fewer options" else "More options") }
             AnimatedVisibility(advanced) {
-                Field(profile, "Hermes profile", placeholder = "default", ImeAction.Done, supporting = "Only for a Hermes that serves several profiles under /p/<profile>.")
+                FormField(profile, "Hermes profile", placeholder = "default", shape = SlopShapes.agentInput, ime = ImeAction.Done, supporting = "Only for a Hermes that serves several profiles under /p/<profile>.")
             }
             AnimatedVisibility(error != null) {
                 Text(error.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = p.attention)
@@ -215,27 +196,4 @@ fun AddAgentScreen(graph: AppGraph) {
             }
         }
     }
-}
-
-@Composable
-private fun Field(
-    state: TextFieldState,
-    label: String,
-    placeholder: String,
-    ime: ImeAction,
-    keyboard: KeyboardType = KeyboardType.Text,
-    supporting: String? = null,
-    isError: Boolean = false,
-) {
-    OutlinedTextField(
-        state = state,
-        label = { Text(label) },
-        placeholder = { Text(placeholder, color = Slop.palette.inkFaint) },
-        lineLimits = TextFieldLineLimits.SingleLine,
-        keyboardOptions = KeyboardOptions(imeAction = ime, keyboardType = keyboard, autoCorrectEnabled = false),
-        supportingText = supporting?.let { { Text(it) } },
-        isError = isError,
-        shape = SlopShapes.agentInput,
-        modifier = Modifier.fillMaxWidth(),
-    )
 }

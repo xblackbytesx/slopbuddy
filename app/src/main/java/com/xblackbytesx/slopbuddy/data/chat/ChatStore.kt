@@ -134,9 +134,9 @@ class ChatStore(
     /**
      * What the model is sent: your messages and its finished or stopped
      * answers, oldest first. Failed answers are left out; reasoning is never
-     * sent back.
+     * sent back. [withPhotos] false (chat titles): photos are named, never
+     * sent.
      */
-    /** [withPhotos] false (chat titles): photos are named, never sent. */
     suspend fun history(chatId: String, withPhotos: Boolean = true): List<ChatMessage> {
         val messages = dao.messagesNow(chatId)
         val photos = dao.photosNow(chatId).groupBy { it.messageId }
@@ -161,8 +161,13 @@ class ChatStore(
     }
 
     suspend fun setTitle(chatId: String, title: String) = dao.setTitle(chatId, title)
+
+    /** The model's title (decision 26); one you gave meanwhile stays. */
+    suspend fun nameIfUnnamed(chatId: String, title: String) = dao.nameIfUnnamed(chatId, title)
+
     suspend fun setModel(chatId: String, serverId: String, model: String, modelTitle: String?, contextLength: Int?) =
         dao.setModel(chatId, serverId, model, modelTitle, contextLength)
+
     /** Photos and messages first: correct even where SQLite foreign keys are off. Then the photo files. */
     suspend fun delete(chatId: String) {
         db.withTransaction {

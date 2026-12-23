@@ -3,7 +3,6 @@
 
 package com.xblackbytesx.slopbuddy.chats
 
-import com.xblackbytesx.slopbuddy.share.Photo
 import androidx.room.Room
 import com.xblackbytesx.slopbuddy.FakeCodec
 import com.xblackbytesx.slopbuddy.FakeConverge
@@ -13,14 +12,17 @@ import com.xblackbytesx.slopbuddy.data.chat.ChatDb
 import com.xblackbytesx.slopbuddy.data.chat.ChatStore
 import com.xblackbytesx.slopbuddy.data.chat.MessageRow
 import com.xblackbytesx.slopbuddy.protocol.openai.ChatMessage
+import com.xblackbytesx.slopbuddy.share.Photo
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import mockwebserver3.MockWebServer
@@ -129,6 +131,22 @@ class ChatHubTest {
         assertTrue(saved.content.startsWith("word1 "))
         // Stopped answers are still context for the next message.
         assertEquals(2, store.history(id).size)
+    }
+
+    @Test fun stopWorksWhileTheServerSaysNothing() = runBlocking {
+        val id = hub.start(choice("silent"), "Anyone there?")
+        eventually("asked") { streamed().isNotEmpty() }
+        hub.stop(id)
+        withTimeout(5_000) { hub.reply(id).first { it == null || !it.isWriting } }
+        assertEquals("your message stays", "Anyone there?", db.dao().messagesNow(id).first().content)
+    }
+
+    @Test fun leavingTheScreenRightAfterSendLosesNothing() = runBlocking {
+        val id = hub.start(choice(), "First")
+        finished(id)
+        // Undispatched: the call has begun when its caller goes away.
+        launch(start = CoroutineStart.UNDISPATCHED) { hub.send(id, "Second, then I left") }.cancel()
+        eventually("sent and answered") { db.dao().messagesNow(id).let { it.size == 4 && it[2].content == "Second, then I left" } }
     }
 
     @Test fun aFailedAnswerIsShownButNeverSentBack() = runBlocking {

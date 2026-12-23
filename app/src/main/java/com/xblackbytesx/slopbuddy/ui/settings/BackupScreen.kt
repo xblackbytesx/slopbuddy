@@ -23,27 +23,18 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.compose.foundation.text.input.TextObfuscationMode
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,7 +44,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xblackbytesx.slopbuddy.AppGraph
 import com.xblackbytesx.slopbuddy.backup.AutoBackup
@@ -62,10 +52,13 @@ import com.xblackbytesx.slopbuddy.backup.Backups
 import com.xblackbytesx.slopbuddy.backup.Manifest
 import com.xblackbytesx.slopbuddy.backup.Passphrase
 import com.xblackbytesx.slopbuddy.backup.Section
+import com.xblackbytesx.slopbuddy.ui.common.SecretField
 import com.xblackbytesx.slopbuddy.ui.common.TopBar
 import com.xblackbytesx.slopbuddy.ui.common.relativeTime
+import com.xblackbytesx.slopbuddy.ui.common.rememberSecretState
 import com.xblackbytesx.slopbuddy.ui.theme.Slop
 import com.xblackbytesx.slopbuddy.ui.theme.SlopShapes
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -80,6 +73,17 @@ class BackupViewModel(private val graph: AppGraph) : ViewModel() {
     val ui: StateFlow<BackupUi> = _ui.asStateFlow()
     val auto = graph.autoBackup.state
 
+    /** What you chose, kept here so it is still the same when Android's save dialog comes back. */
+    var config by mutableStateOf(true)
+    var chats by mutableStateOf(true)
+    val include: Set<Section> get() = buildSet { if (config) add(Section.CONFIG); if (chats) add(Section.CHATS) }
+
+    private class Request(val passphrase: String, val include: Set<Section>)
+    private var request: Request? = null
+
+    /** Remembers what was confirmed, before a system dialog asks where it goes. */
+    fun confirmed(passphrase: String, include: Set<Section>) { request = Request(passphrase, include) }
+
     private var words: List<String>? = null
 
     suspend fun suggest(): String {
@@ -87,27 +91,47 @@ class BackupViewModel(private val graph: AppGraph) : ViewModel() {
         return Passphrase.suggest(list)
     }
 
-    fun write(uri: Uri, passphrase: String, include: Set<Section>) {
+    /** Goes on if you leave the screen: half a backup helps nobody. */
+    fun write(uri: Uri) {
+        val asked = request
+        request = null
         _ui.value = BackupUi(busy = "Encrypting…")
-        viewModelScope.launch {
+        graph.scope.launch {
             _ui.value = try {
-                val key = withContext(Dispatchers.Default) { BackupCrypto.derive(passphrase) }
-                val out = withContext(Dispatchers.IO) { graph.resolver.openOutputStream(uri, "w") } ?: error("no stream")
-                val m = graph.backups.write(out, key, include)
+                // Android ended the app behind its own dialog: what you confirmed is gone, so ask again.
+                if (asked == null) throw IOException("no request")
+                val key = withContext(Dispatchers.Default) { BackupCrypto.derive(asked.passphrase) }
+                val m = withContext(Dispatchers.IO) {
+                    val out = graph.resolver.openOutputStream(uri, "wt") ?: throw IOException("no stream")
+                    graph.backups.write(out, key, asked.include)
+                }
                 BackupUi(done = "Saved. " + summary(m))
             } catch (e: Exception) {
-                withContext(Dispatchers.IO) { runCatching { DocumentsContract.deleteDocument(graph.resolver, uri) } }
-                BackupUi(error = "Couldn't save the backup there. Nothing was kept.")
+                val gone = withContext(Dispatchers.IO) { deleted(uri) }
+                val left = if (gone) "Nothing was kept." else "Delete the unfinished file yourself."
+                BackupUi(error = if (asked == null) "SlopBuddy was closed meanwhile. Please try again. $left" else "Couldn't save the backup there. $left")
             }
         }
     }
 
-    fun setUpAuto(tree: Uri, passphrase: String) {
+    private fun deleted(uri: Uri): Boolean = try {
+        DocumentsContract.deleteDocument(graph.resolver, uri)
+    } catch (e: Exception) {
+        false // Not every place that can save a file can delete one.
+    }
+
+    fun setUpAuto(tree: Uri) {
+        val asked = request
+        request = null
+        if (asked == null) {
+            _ui.value = BackupUi(error = "SlopBuddy was closed meanwhile. Please try again.")
+            return
+        }
         _ui.value = BackupUi(busy = "Setting up and making the first backup…")
-        viewModelScope.launch {
+        graph.scope.launch {
             _ui.value = try {
                 withContext(Dispatchers.IO) { graph.resolver.takePersistableUriPermission(tree, AutoBackup.TREE_FLAGS) }
-                graph.autoBackup.setUp(tree, passphrase)
+                graph.autoBackup.setUp(tree, asked.passphrase)
                 BackupUi()
             } catch (e: Exception) {
                 BackupUi(error = "Couldn't use that folder. Pick another one.")
@@ -117,14 +141,14 @@ class BackupViewModel(private val graph: AppGraph) : ViewModel() {
 
     fun runAutoNow() {
         _ui.value = BackupUi(busy = "Backing up…")
-        viewModelScope.launch {
+        graph.scope.launch {
             graph.autoBackup.runNow()
             _ui.value = BackupUi()
         }
     }
 
     fun turnOffAuto() {
-        viewModelScope.launch { graph.autoBackup.turnOff() }
+        graph.scope.launch { graph.autoBackup.turnOff() }
     }
 
     fun clear() { _ui.value = BackupUi() }
@@ -151,23 +175,27 @@ fun BackupScreen(graph: AppGraph) {
     val activity = LocalActivity.current
     val scope = rememberCoroutineScope()
     val p = Slop.palette
-    val passphrase = rememberTextFieldState()
-    var config by remember { mutableStateOf(true) }
-    var chats by remember { mutableStateOf(true) }
-    val include = buildSet { if (config) add(Section.CONFIG); if (chats) add(Section.CHATS) }
+    val passphrase = rememberSecretState()
+    val include = vm.include
     val ok = Passphrase.acceptable(passphrase.text.toString())
 
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        if (uri != null) vm.write(uri, passphrase.text.toString().trim(), include)
+        if (uri != null) vm.write(uri)
     }
     val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) vm.setUpAuto(uri, passphrase.text.toString().trim())
+        if (uri != null) vm.setUpAuto(uri)
     }
     /** Keys leave the phone only after you prove it's you (decision 39). */
-    fun confirmed(keys: Boolean, then: () -> Unit) {
+    fun confirm(include: Set<Section>, then: () -> Unit) {
+        val words = passphrase.text.toString().trim()
         scope.launch {
             vm.clear()
-            if (!keys || activity == null || graph.confirmIdentity(activity, "Back up SlopBuddy", "Your keys go into the backup, encrypted")) then()
+            val sure = Section.CONFIG !in include ||
+                (activity != null && graph.confirmIdentity(activity, "Back up SlopBuddy", "Your keys go into the backup, encrypted"))
+            if (sure) {
+                vm.confirmed(words, include)
+                then()
+            }
         }
     }
 
@@ -192,10 +220,10 @@ fun BackupScreen(graph: AppGraph) {
             }
 
             Heading("Back up now")
-            Check("Connections and settings", "Agents and chat servers with their keys, models picked per session, the theme.", config) { config = it }
-            Check("Chats", "Every chat with its messages and photos.", chats) { chats = it }
+            Check("Connections and settings", "Agents and chat servers with their keys, models picked per session, the theme.", vm.config) { vm.config = it }
+            Check("Chats", "Every chat with its messages and photos.", vm.chats) { vm.chats = it }
             Button(
-                onClick = { confirmed(Section.CONFIG in include) { save.launch(Backups.fileName(System.currentTimeMillis())) } },
+                onClick = { confirm(include) { save.launch(Backups.fileName(System.currentTimeMillis())) } },
                 enabled = ok && include.isNotEmpty() && ui.busy == null,
                 shape = SlopShapes.pill,
             ) { Text("Choose where to save…") }
@@ -209,7 +237,7 @@ fun BackupScreen(graph: AppGraph) {
                     style = MaterialTheme.typography.bodyMedium,
                     color = p.inkMuted,
                 )
-                OutlinedButton(onClick = { confirmed(keys = true) { folder.launch(null) } }, enabled = ok && ui.busy == null, shape = SlopShapes.pill) {
+                OutlinedButton(onClick = { confirm(Section.entries.toSet()) { folder.launch(null) } }, enabled = ok && ui.busy == null, shape = SlopShapes.pill) {
                     Text("Choose a folder…")
                 }
             } else {
@@ -240,22 +268,9 @@ fun BackupScreen(graph: AppGraph) {
 
 @Composable
 internal fun PassphraseField(state: TextFieldState, label: String, extra: @Composable () -> Unit = {}) {
-    var show by remember { mutableStateOf(false) }
     val p = Slop.palette
     Column {
-        OutlinedSecureTextField(
-            state = state,
-            label = { Text(label) },
-            textObfuscationMode = if (show) TextObfuscationMode.Visible else TextObfuscationMode.RevealLastTyped,
-            supportingText = { Passphrase.hint(state.text.toString())?.let { Text(it) } },
-            trailingIcon = {
-                IconButton(onClick = { show = !show }) {
-                    Icon(if (show) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, contentDescription = if (show) "Hide passphrase" else "Show passphrase")
-                }
-            },
-            shape = SlopShapes.agentInput,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        SecretField(state, label, "passphrase", Passphrase.hint(state.text.toString()), SlopShapes.agentInput)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Lose it and the backup can't be opened.", style = MaterialTheme.typography.bodySmall, color = p.inkFaint, modifier = Modifier.weight(1f))
             extra()

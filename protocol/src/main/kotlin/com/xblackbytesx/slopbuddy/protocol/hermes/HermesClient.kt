@@ -3,17 +3,11 @@
 
 package com.xblackbytesx.slopbuddy.protocol.hermes
 
-import com.xblackbytesx.slopbuddy.protocol.SseReader
 import com.xblackbytesx.slopbuddy.protocol.Wire
-import com.xblackbytesx.slopbuddy.protocol.WireError
-import java.io.IOException
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.job
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.addJsonObject
@@ -27,7 +21,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
-import okhttp3.Response
 
 /**
  * Where one Hermes agent lives. [profile] selects a multiplexed profile
@@ -43,11 +36,7 @@ class HermesEndpoint(val baseUrl: HttpUrl, val apiKey: String, val profile: Stri
  * resumable SSE stream. A run keeps going when the stream drops, so
  * leaving the app never interrupts the agent.
  */
-class HermesClient(
-    private val endpoint: HermesEndpoint,
-    http: OkHttpClient,
-) {
-    private val http = http
+class HermesClient(private val endpoint: HermesEndpoint, private val http: OkHttpClient) {
     private val streaming = Wire.streamingClient(http)
 
     suspend fun health(): HermesHealth = get("/health", auth = false)
@@ -60,10 +49,8 @@ class HermesClient(
     suspend fun session(id: String): HermesSession =
         get<HermesSessionEnvelope>("/api/sessions/${seg(id)}").session
 
-    suspend fun createSession(title: String? = null): HermesSession {
-        val body = buildJsonObject { if (title != null) put("title", title) }
-        return send<HermesSessionEnvelope>("POST", "/api/sessions", body).session
-    }
+    suspend fun createSession(): HermesSession =
+        send<HermesSessionEnvelope>("POST", "/api/sessions", buildJsonObject {}).session
 
     suspend fun updateSession(
         id: String,
@@ -90,9 +77,7 @@ class HermesClient(
     /**
      * Starts one turn. [idempotencyKey] makes a retry after a dropped
      * connection return the same run instead of starting a second one.
-     */
-    /**
-     * Starts a run. [model]: this session's chosen model (decision 33); Hermes
+     * [model]: this session's chosen model (decision 33); Hermes
      * applies it per run, as `/v1/runs` does not read a session's saved model.
      */
     suspend fun startRun(
@@ -160,33 +145,20 @@ class HermesClient(
     /**
      * The run's events from after [afterSeq] (null: from the start). Ends
      * when the server closes the stream (the run finished) and throws a
-     * [WireError] when the connection drops; resume with the last seq seen.
+     * `WireError` when the connection drops; resume with the last seq seen.
+     * [onOpen] runs once connected: a resumed run may stay quiet for minutes.
      */
-    fun runEvents(runId: String, afterSeq: Long?): Flow<RunEvent> = flow {
-        val request = request("/v1/runs/${seg(runId)}/events").get()
-            .header("Accept", "text/event-stream")
-            .apply { if (afterSeq != null) header("Last-Event-ID", afterSeq.toString()) }
-            .build()
-        val call = streaming.newCall(request)
-        val handle = currentCoroutineContext().job.invokeOnCompletion { call.cancel() }
-        try {
-            val response = execute { call.execute() }
-            if (!response.isSuccessful) throw Wire.errorFor(response)
-            response.use {
-                val reader = SseReader(it.body.source())
-                while (true) {
-                    val frame = try {
-                        reader.next()
-                    } catch (e: IOException) {
-                        throw e as? WireError ?: WireError.Unreachable(e)
-                    } ?: break
-                    RunEvents.parse(frame)?.let { event -> emit(event) }
-                }
-            }
-        } finally {
-            handle.dispose()
-        }
-    }.flowOn(Dispatchers.IO)
+    fun runEvents(runId: String, afterSeq: Long?, onOpen: () -> Unit = {}): Flow<RunEvent> = Wire.events(
+        call = {
+            streaming.newCall(
+                request("/v1/runs/${seg(runId)}/events").get()
+                    .header("Accept", "text/event-stream")
+                    .apply { if (afterSeq != null) header("Last-Event-ID", afterSeq.toString()) }
+                    .build(),
+            )
+        },
+        onOpen = onOpen,
+    ).mapNotNull(RunEvents::parse)
 
     suspend fun respondToApproval(runId: String, choice: ApprovalChoice, requestId: String?) {
         val body = buildJsonObject {
@@ -237,23 +209,12 @@ class HermesClient(
     }
 
     private suspend inline fun <reified T> call(request: Request): T = withContext(Dispatchers.IO) {
-        val response = execute { http.newCall(request).execute() }
-        if (!response.isSuccessful) throw Wire.errorFor(response)
-        val text = response.use { it.body.string() }
-        try {
-            Wire.json.decodeFromString<T>(text.ifBlank { "{}" })
-        } catch (e: IllegalArgumentException) {
-            throw WireError.Protocol("unexpected answer from ${request.url.encodedPath}", e)
+        Wire.exchange(http.newCall(request)) {
+            Wire.decode<T>(it.body.string().ifBlank { "{}" }, "unexpected answer from ${request.url.encodedPath}")
         }
     }
 
-    private inline fun execute(block: () -> Response): Response = try {
-        block()
-    } catch (e: IOException) {
-        throw e as? WireError ?: WireError.Unreachable(e)
-    }
-
-    private fun seg(id: String): String = okhttp3.HttpUrl.Builder().scheme("https").host("x")
+    private fun seg(id: String): String = HttpUrl.Builder().scheme("https").host("x")
         .addPathSegment(id).build().encodedPath.removePrefix("/")
 
     private companion object {

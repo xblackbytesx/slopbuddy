@@ -87,9 +87,9 @@ class TurnsTest {
         assertEquals(Phase.NEEDS_YOU, waiting.phase)
         // Deltas during the wait (rare) do not hide the request.
         assertEquals(Phase.NEEDS_YOU, waiting.feed(RunEvent.Reasoning(3, "hm")).phase)
-        val other = waiting.feed(RunEvent.ApprovalResolved(4, "once", "ap_other"))
+        val other = waiting.feed(RunEvent.ApprovalResolved(4, "ap_other"))
         assertEquals(request, other.approval)
-        val answered = waiting.feed(RunEvent.ApprovalResolved(4, "once", "ap_1"))
+        val answered = waiting.feed(RunEvent.ApprovalResolved(4, "ap_1"))
         assertNull(answered.approval)
         assertEquals(Phase.WORKING, answered.phase)
     }
@@ -117,7 +117,7 @@ class TurnsTest {
     @Test fun `failure and stop end the turn`() {
         assertEquals(Phase.FAILED, live().feed(RunEvent.Failed(1, "boom")).phase)
         assertEquals("boom", live().feed(RunEvent.Failed(1, "boom")).error)
-        assertEquals(Phase.STOPPED, live().feed(RunEvent.Status(1, "run.stopping"), RunEvent.Cancelled(2, false)).phase)
+        assertEquals(Phase.STOPPED, live().feed(RunEvent.Status(1, "run.stopping"), RunEvent.Cancelled(2)).phase)
     }
 
     @Test fun `truncated replay is remembered`() {

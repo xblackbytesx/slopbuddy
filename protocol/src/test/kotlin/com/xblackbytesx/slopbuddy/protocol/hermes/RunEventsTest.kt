@@ -44,9 +44,9 @@ class RunEventsTest {
     }
 
     @Test fun `terminal events`() {
-        assertTrue(parse("""{"event":"run.completed","output":"Done.","seq":9}""")!!.isTerminal)
+        assertEquals(RunEvent.Completed(9, "Done."), parse("""{"event":"run.completed","output":"Done.","seq":9}"""))
         assertEquals(RunEvent.Failed(3, "boom"), parse("""{"event":"run.failed","error":"boom","seq":3}"""))
-        assertEquals(RunEvent.Cancelled(3, interrupted = true), parse("""{"event":"run.interrupted","seq":3}"""))
+        assertEquals(RunEvent.Cancelled(3), parse("""{"event":"run.interrupted","seq":3}"""))
     }
 
     @Test fun `unknown events and non-json frames do not break the stream`() {

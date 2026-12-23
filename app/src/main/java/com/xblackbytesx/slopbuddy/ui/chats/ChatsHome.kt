@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
@@ -86,7 +87,8 @@ fun ChatsHome(graph: AppGraph) {
 
     val serverList = servers ?: return
     val chatList = chats ?: return
-    if (serverList.isEmpty()) {
+    // Chats outlive the server they were with (decision 20): only without either is there nothing to show.
+    if (serverList.isEmpty() && chatList.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             EmptyState(
                 title = "Chats live here",
@@ -124,13 +126,13 @@ fun ChatsHome(graph: AppGraph) {
             Row(Modifier.fillMaxWidth().padding(start = 4.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Chats", style = MaterialTheme.typography.displaySmall, color = Slop.palette.ink, modifier = Modifier.weight(1f))
                 Button(
-                    onClick = { nav.go(ChatKey(null)) },
+                    onClick = { nav.go(if (serverList.isEmpty()) AddServerKey else ChatKey(null)) },
                     shape = SlopShapes.pill,
                     contentPadding = PaddingValues(start = 14.dp, end = 18.dp, top = 10.dp, bottom = 10.dp),
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("New chat")
+                    Text(if (serverList.isEmpty()) "Add a server" else "New chat")
                 }
             }
         }
@@ -259,7 +261,7 @@ private fun ChatRowView(
 }
 
 @Composable
-private fun SearchField(state: androidx.compose.foundation.text.input.TextFieldState, modifier: Modifier = Modifier) {
+private fun SearchField(state: TextFieldState, modifier: Modifier = Modifier) {
     val p = Slop.palette
     Row(
         modifier
@@ -292,10 +294,12 @@ private fun SearchField(state: androidx.compose.foundation.text.input.TextFieldS
     }
 }
 
+private val SPACES = Regex("\\s+")
+
 /** The words around the first match, on one line: "…cheapest about three weeks ahead…". */
 internal fun snippet(text: String?, query: String): String? {
     if (text == null) return null
-    val flat = text.replace(Regex("\\s+"), " ").trim()
+    val flat = text.replace(SPACES, " ").trim()
     val at = flat.indexOf(query.trim(), ignoreCase = true)
     if (at < 0) return flat.take(80)
     val start = (at - 30).coerceAtLeast(0).let { s -> if (s == 0) 0 else flat.indexOf(' ', s).takeIf { it in s until at }?.plus(1) ?: s }

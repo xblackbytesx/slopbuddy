@@ -45,10 +45,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xblackbytesx.slopbuddy.AppGraph
@@ -58,6 +60,7 @@ import com.xblackbytesx.slopbuddy.protocol.hermes.HermesJob
 import com.xblackbytesx.slopbuddy.ui.common.TopBar
 import com.xblackbytesx.slopbuddy.ui.theme.Slop
 import com.xblackbytesx.slopbuddy.ui.theme.SlopShapes
+import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -188,7 +191,9 @@ fun JobsScreen(graph: AppGraph, agentId: String) {
     val ui by vm.ui.collectAsStateWithLifecycle()
     val p = Slop.palette
     var deleting by rememberSaveable { mutableStateOf<String?>(null) }
-    LaunchedEffect(vm) { vm.followRunning() }
+    // Only while the screen shows: nothing polls in the background (decision 28).
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(vm, lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.followRunning() } }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { if (!ui.loading) vm.load() }
 
     Column(Modifier.fillMaxSize()) {
@@ -357,7 +362,7 @@ private fun whenLine(job: HermesJob, status: JobStatus, now: Instant = Instant.n
 }
 
 private fun agoWords(at: Instant, now: Instant): String {
-    val d = java.time.Duration.between(at, now)
+    val d = Duration.between(at, now)
     return when {
         d.toMinutes() < 1 -> "just now"
         d.toMinutes() < 60 -> "${d.toMinutes()} min ago"
