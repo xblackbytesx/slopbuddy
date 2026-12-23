@@ -40,7 +40,7 @@ jobs:
       CMDLINE_TOOLS_VERSION: "16111833"
       ANDROID_PLATFORM: android-37.2
       BUILD_TOOLS_VERSION: "37.0.0"
-      GRADLE_VERSION: "9.8.0"
+      GRADLE_VERSION: "9.9.4"
       # Hosted runners preset ANDROID_SDK_ROOT to their own SDK; AGP fails
       # when the two disagree, so both point at ours.
       ANDROID_HOME: /opt/android-sdk
