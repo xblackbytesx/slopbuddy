@@ -25,6 +25,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -41,6 +44,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.xblackbytesx.slopbuddy.AppGraph
 import com.xblackbytesx.slopbuddy.agents.describe
+import com.xblackbytesx.slopbuddy.data.AgentKind
+import com.xblackbytesx.slopbuddy.data.SignIn
 import com.xblackbytesx.slopbuddy.protocol.AddressPolicy
 import com.xblackbytesx.slopbuddy.protocol.WireError
 import com.xblackbytesx.slopbuddy.protocol.hermes.HermesClient
@@ -61,19 +66,19 @@ import java.io.IOException
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl
 
-/** What the connect check found. */
+/** What the connect check found. [Ok.key] is what to keep: a key, a token, or the session of a [Ok.signIn]. */
 sealed interface ConnectOutcome {
-    data class Ok(val version: String?, val model: String?) : ConnectOutcome
+    class Ok(val key: String, val signIn: SignIn? = null) : ConnectOutcome
     data class Refused(val message: String) : ConnectOutcome
 }
 
 /**
- * Checks an agent before anything is saved (decision 9): Hermes answers,
+ * Checks a Hermes agent before anything is saved (decision 9): Hermes answers,
  * the key works, Hermes itself requires a key, and it has the API this app
  * needs. An agent that accepts requests without a key is refused, because
  * anyone who can reach it can run commands on its machine.
  */
-suspend fun checkAgent(graph: AppGraph, url: HttpUrl, key: String, profile: String?): ConnectOutcome {
+suspend fun checkHermes(graph: AppGraph, url: HttpUrl, key: String, profile: String?): ConnectOutcome {
     val client = HermesClient(HermesEndpoint(url, key, profile), graph.http)
     return try {
         val health = client.health()
@@ -89,7 +94,7 @@ suspend fun checkAgent(graph: AppGraph, url: HttpUrl, key: String, profile: Stri
             caps.missingForSlopBuddy.isNotEmpty() -> ConnectOutcome.Refused(
                 "This Hermes is too old for SlopBuddy (missing ${caps.missingForSlopBuddy.joinToString()}). Update Hermes to 1.0 or newer.",
             )
-            else -> ConnectOutcome.Ok(health.version, caps.model)
+            else -> ConnectOutcome.Ok(key)
         }
     } catch (e: WireError.NotFound) {
         ConnectOutcome.Refused("Nothing that looks like Hermes's API lives at that address. Use the API address (port 8642 behind your proxy), not the dashboard.")
@@ -108,6 +113,8 @@ fun AddAgentScreen(graph: AppGraph) {
     val address = rememberTextFieldState()
     val key = rememberSecretState()
     val profile = rememberTextFieldState()
+    val odysseus = rememberOdysseusForm()
+    var kind by rememberSaveable { mutableStateOf(AgentKind.HERMES) }
     var advanced by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -120,8 +127,9 @@ fun AddAgentScreen(graph: AppGraph) {
         val url = (parsed as? AddressPolicy.Result.Ok)?.url ?: return
         val apiKey = key.text.toString().trim()
         val displayName = name.text.toString().trim().ifEmpty { "Sir SlopALot" }
-        val prof = profile.text.toString().trim().ifEmpty { null }
-        if (apiKey.isEmpty()) { error = "Paste the agent's key."; return }
+        val prof = profile.text.toString().trim().ifEmpty { null }.takeIf { kind == AgentKind.HERMES }
+        val missing = if (kind == AgentKind.ODYSSEUS) odysseus.missing() else if (apiKey.isEmpty()) "Paste the agent's key." else null
+        if (missing != null) { error = missing; return }
         busy = true
         error = null
         scope.launch {
@@ -130,10 +138,14 @@ fun AddAgentScreen(graph: AppGraph) {
                     error = "This agent is on your local network or VPN. SlopBuddy needs the local network permission to reach it."
                     return@launch
                 }
-                when (val outcome = checkAgent(graph, url, apiKey, prof)) {
+                val outcome = when (kind) {
+                    AgentKind.HERMES -> checkHermes(graph, url, apiKey, prof)
+                    AgentKind.ODYSSEUS -> odysseus.connect(graph, url)
+                }
+                when (outcome) {
                     is ConnectOutcome.Refused -> error = outcome.message
                     is ConnectOutcome.Ok -> {
-                        val agent = graph.agents.add(displayName, url.toString().trimEnd('/'), prof, apiKey)
+                        val agent = graph.agents.add(displayName, url.toString().trimEnd('/'), prof, outcome.key, kind, outcome.signIn)
                         nav.replace(AgentKey(agent.id))
                     }
                 }
@@ -157,23 +169,37 @@ fun AddAgentScreen(graph: AppGraph) {
                 Column(Modifier.weight(1f)) {
                     Text("Connect an agent", style = MaterialTheme.typography.headlineMedium, color = p.ink)
                     Spacer(Modifier.height(6.dp))
-                    Text("A Hermes agent you run yourself.", style = MaterialTheme.typography.bodyMedium, color = p.inkMuted)
+                    Text("One you run yourself.", style = MaterialTheme.typography.bodyMedium, color = p.inkMuted)
                 }
                 SirSlopALot(56.dp)
             }
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                AgentKind.entries.forEachIndexed { i, k ->
+                    SegmentedButton(
+                        selected = kind == k,
+                        onClick = { kind = k; error = null },
+                        enabled = !busy,
+                        shape = SegmentedButtonDefaults.itemShape(i, AgentKind.entries.size),
+                    ) { Text(if (k == AgentKind.HERMES) "Hermes" else "Odysseus") }
+                }
+            }
             FormField(name, "Name", placeholder = "Sir SlopALot", shape = SlopShapes.agentInput)
             FormField(
-                address, "Address", placeholder = "hermes-api.example.org", shape = SlopShapes.agentInput, keyboard = KeyboardType.Uri,
+                address, "Address", placeholder = if (kind == AgentKind.HERMES) "hermes-api.example.org" else "odysseus.example.org", shape = SlopShapes.agentInput, keyboard = KeyboardType.Uri,
                 supporting = when (val r = parsed) {
                     is AddressPolicy.Result.Ok ->
-                        if (r.cleartext) "Plain http is only allowed on your own network or VPN. The key travels unencrypted there." else null
+                        if (r.cleartext) "Plain http is only allowed on your own network or VPN. What you enter here travels unencrypted there." else null
                     is AddressPolicy.Result.Rejected -> addressProblem(r.reason)
                 },
                 isError = parsed is AddressPolicy.Result.Rejected && parsed.reason != AddressPolicy.Reason.EMPTY,
             )
-            SecretField(key, "Key", "key", "API_SERVER_KEY from Hermes's .env. It stays encrypted on this phone.", SlopShapes.agentInput)
-            TextButton(onClick = { advanced = !advanced }) { Text(if (advanced) "Fewer options" else "More options") }
-            AnimatedVisibility(advanced) {
+            if (kind == AgentKind.ODYSSEUS) {
+                OdysseusFields(odysseus, enabled = !busy)
+            } else {
+                SecretField(key, "Key", "key", "API_SERVER_KEY from Hermes's .env. It stays encrypted on this phone.", SlopShapes.agentInput)
+                TextButton(onClick = { advanced = !advanced }) { Text(if (advanced) "Fewer options" else "More options") }
+            }
+            AnimatedVisibility(advanced && kind == AgentKind.HERMES) {
                 FormField(profile, "Hermes profile", placeholder = "default", shape = SlopShapes.agentInput, ime = ImeAction.Done, supporting = "Only for a Hermes that serves several profiles under /p/<profile>.")
             }
             AnimatedVisibility(error != null) {

@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -31,6 +32,10 @@ sealed class WireError(message: String, cause: Throwable? = null) : IOException(
     /** 401/403: the key is wrong, revoked or missing. */
     class Unauthorized(val status: Int, message: String) : WireError(message)
     class NotFound(message: String) : WireError(message)
+    /** A sign-in ended: it ran out, or it was ended on the server (decision 43). */
+    class SignedOut : WireError("signed out")
+    /** The connection dropped and nobody can tell whether the server got the message. */
+    class Unsure(cause: Throwable) : WireError("no answer to a send", cause)
     /** The server answered but refused or failed; [code] is the server's machine-readable code. */
     class Server(val status: Int, val code: String?, message: String) : WireError(message)
     /** The server redirected; SlopBuddy never follows redirects with a key (decision 9). */
@@ -76,7 +81,20 @@ object Wire {
      * cancellation by itself: without this, stopping an answer whose model is
      * still loading would hang until the read timeout.
      */
-    suspend fun <T> exchange(call: Call, read: suspend (Response) -> T): T = coroutineScope {
+    suspend fun <T> exchange(call: Call, read: suspend (Response) -> T): T = exchange(call, null, read)
+
+    /** Sends [call] and hands back the open answer, for a stream that is read later with [events]. */
+    suspend fun open(call: Call): Response = withContext(Dispatchers.IO) {
+        try {
+            call.execute().also { response ->
+                if (!response.isSuccessful) response.use { throw errorFor(it) }
+            }
+        } catch (e: IOException) {
+            throw e as? WireError ?: WireError.Unreachable(e)
+        }
+    }
+
+    private suspend fun <T> exchange(call: Call, opened: Response?, read: suspend (Response) -> T): T = coroutineScope {
         val open = AtomicBoolean(true)
         val hangUp = launch(Dispatchers.IO, CoroutineStart.UNDISPATCHED) {
             try {
@@ -86,7 +104,7 @@ object Wire {
             }
         }
         try {
-            call.execute().use { response ->
+            (opened ?: call.execute()).use { response ->
                 if (!response.isSuccessful) throw errorFor(response)
                 read(response)
             }
@@ -106,9 +124,14 @@ object Wire {
      * dropped connection throws a [WireError]. [onOpen] runs once the server
      * has accepted the stream, before the first event.
      */
-    fun events(call: () -> Call, onOpen: () -> Unit = {}, isLast: (SseEvent) -> Boolean = { false }): Flow<SseEvent> = flow {
-        exchange(call()) { response ->
-            onOpen()
+    fun events(call: () -> Call, onOpen: () -> Unit = {}, isLast: (SseEvent) -> Boolean = { false }): Flow<SseEvent> =
+        stream({ call() to null }, { onOpen() }, isLast)
+
+    /** As [events], for a [call] that may come with an answer already open (see [open]). [onOpen] gets the answer. */
+    fun stream(call: () -> Pair<Call, Response?>, onOpen: (Response) -> Unit, isLast: (SseEvent) -> Boolean = { false }): Flow<SseEvent> = flow {
+        val (request, opened) = call()
+        exchange(request, opened) { response ->
+            onOpen(response)
             val reader = SseReader(response.body.source())
             while (true) {
                 val event = reader.next() ?: break
@@ -138,14 +161,19 @@ object Wire {
         }
     }
 
-    /** `{"error": {"message", "code"}}` (OpenAI and Hermes) or `{"detail": ...}`. */
+    /**
+     * `{"error": {"message", "code"}}` (OpenAI and Hermes), `{"error": "..."}`,
+     * or Odysseus's `{"error": code, "message"}`, on its own or as `{"detail": ...}`.
+     */
     internal fun parseError(text: String): Pair<String?, String?> = runCatching {
-        val obj = json.parseToJsonElement(text) as JsonObject
+        val whole = json.parseToJsonElement(text) as JsonObject
+        val obj = whole["detail"] as? JsonObject ?: whole
         val err = obj["error"]
         if (err is JsonObject) {
             err.text("code") to err.text("message")
         } else {
-            null to (obj.text("error") ?: obj.text("detail"))
+            val message = obj.text("message")
+            if (message != null) obj.text("error") to message else null to (obj.text("error") ?: obj.text("detail"))
         }
     }.getOrDefault(null to null)
 

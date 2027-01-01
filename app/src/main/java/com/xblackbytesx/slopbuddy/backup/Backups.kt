@@ -4,12 +4,14 @@
 package com.xblackbytesx.slopbuddy.backup
 
 import com.xblackbytesx.slopbuddy.data.Agent
+import com.xblackbytesx.slopbuddy.data.AgentKind
 import com.xblackbytesx.slopbuddy.data.AgentStore
 import com.xblackbytesx.slopbuddy.data.ChatServer
 import com.xblackbytesx.slopbuddy.data.Prefs
 import com.xblackbytesx.slopbuddy.data.ServerKind
 import com.xblackbytesx.slopbuddy.data.ServerStore
 import com.xblackbytesx.slopbuddy.data.SessionModels
+import com.xblackbytesx.slopbuddy.data.SignIn
 import com.xblackbytesx.slopbuddy.data.chat.ChatRow
 import com.xblackbytesx.slopbuddy.data.chat.ChatStore
 import com.xblackbytesx.slopbuddy.data.chat.MessageRow
@@ -64,7 +66,11 @@ data class ConfigOut(
 )
 
 @Serializable
-data class AgentOut(val id: String, val name: String, val baseUrl: String, val profile: String? = null, val hue: Int, val createdAt: Long, val key: String) {
+data class AgentOut(val id: String, val name: String, val baseUrl: String, val profile: String? = null, val hue: Int, val createdAt: Long, val key: String,
+    val kind: AgentKind = AgentKind.HERMES,
+    /** The account of a sign-in. The sign-in itself stays on the phone: [key] is empty and a new phone signs in again (decision 43). */
+    val signedInAs: String? = null,
+) {
     override fun toString() = "AgentOut($id, $name)" // never the key (decision 8)
 }
 
@@ -185,7 +191,8 @@ class Backups(
 
     private suspend fun configOut(): ConfigOut = ConfigOut(
         agents = agents.agents.value.orEmpty().map { a ->
-            AgentOut(a.id, a.name, a.baseUrl, a.profile, a.hue, a.createdAt, openKey(Base64.getDecoder().decode(a.sealedKey), a.id))
+            val key = if (a.signIn != null) "" else openKey(Base64.getDecoder().decode(a.sealedKey), a.id)
+            AgentOut(a.id, a.name, a.baseUrl, a.profile, a.hue, a.createdAt, key, a.kind, a.signIn?.username)
         },
         servers = servers.servers.value.orEmpty().map { s ->
             ServerOut(s.id, s.name, s.kind, s.baseUrl, s.createdAt, s.sealedKey?.let { openKey(Base64.getDecoder().decode(it), s.id) })
@@ -295,7 +302,9 @@ class Backups(
     private suspend fun applyConfig(c: ConfigOut): Restored {
         agents.load()
         servers.load()
-        agents.restore(c.agents.map { a -> Agent(a.id, a.name, a.baseUrl, a.profile, sealedKey = "", hue = a.hue, createdAt = a.createdAt) to a.key })
+        agents.restore(c.agents.map { a ->
+            Agent(a.id, a.name, a.baseUrl, a.profile, "", a.hue, a.createdAt, a.kind, a.signedInAs?.let { SignIn(it, until = 0) }) to a.key
+        })
         servers.restore(c.servers.map { s -> ChatServer(s.id, s.name, s.kind, s.baseUrl, sealedKey = null, createdAt = s.createdAt) to s.key })
         sessionModels.putAll(c.sessionModels)
         c.theme?.let { name -> runCatching { ThemeMode.valueOf(name) }.getOrNull()?.let(prefs::setTheme) }

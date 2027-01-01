@@ -61,7 +61,8 @@ class Notifier(private val context: Context) {
             .setPublicVersion(public("An agent needs you"))
         val requestId = approval.requestId
         // Answers here only with a request id, so a stale notification can't answer a newer question.
-        if (requestId != null) {
+        // And only when a yes is for this one action: a wider one is given in the app, where it says so (decision 43).
+        if (requestId != null && ApprovalChoice.TASK !in approval.choices) {
             if (ApprovalChoice.ONCE in approval.choices) builder.addAction(answer(run, requestId, ApprovalChoice.ONCE, "Allow once", id))
             if (ApprovalChoice.DENY in approval.choices) builder.addAction(answer(run, requestId, ApprovalChoice.DENY, "Don't allow", id))
         }
@@ -158,7 +159,7 @@ class Notifier(private val context: Context) {
             .putExtra(ApprovalReceiver.CHOICE, choice.name)
         val pending = PendingIntent.getBroadcast(
             context,
-            notificationId * 4 + choice.ordinal,
+            notificationId * 8 + choice.ordinal,
             intent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )

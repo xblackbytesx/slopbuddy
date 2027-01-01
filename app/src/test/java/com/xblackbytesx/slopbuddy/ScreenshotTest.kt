@@ -24,6 +24,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -41,12 +42,17 @@ import androidx.room.Room
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureRoboImage
 import com.github.takahirom.roborazzi.captureScreenRoboImage
+import com.xblackbytesx.slopbuddy.data.AgentKind
+import com.xblackbytesx.slopbuddy.data.LocalNetwork
 import com.xblackbytesx.slopbuddy.data.ServerKind
+import com.xblackbytesx.slopbuddy.data.SignIn
 import com.xblackbytesx.slopbuddy.data.chat.ChatDb
 import com.xblackbytesx.slopbuddy.data.chat.ChatStore
 import com.xblackbytesx.slopbuddy.data.chat.MessageRow
 import com.xblackbytesx.slopbuddy.share.Photo
 import com.xblackbytesx.slopbuddy.share.ShareIn
+import com.xblackbytesx.slopbuddy.ui.AddAgentKey
+import com.xblackbytesx.slopbuddy.ui.AgentKey
 import com.xblackbytesx.slopbuddy.ui.BackupKey
 import com.xblackbytesx.slopbuddy.ui.HomeKey
 import com.xblackbytesx.slopbuddy.ui.SettingsKey
@@ -67,6 +73,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -577,8 +584,128 @@ class ScreenshotTest {
         show()
         waitForText("Connect an agent")
         rule.onNodeWithText("Connect an agent").performClick()
-        waitForText("A Hermes agent you run yourself.")
+        waitForText("One you run yourself.")
         shot("connect")
+    }
+
+    /** Signing in to Odysseus through the real form, a question, and a wide yes that says so (decision 43). */
+    @Test fun odysseusFromSignInToApproval() {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(LocalNetwork.PERMISSION)
+        val odysseus = FakeOdysseus()
+        val ody = MockWebServer().apply { dispatcher = odysseus; start() }
+        try {
+            runBlocking { graph.agents.load() }
+            show(start = listOf(HomeKey, AddAgentKey))
+            waitForText("One you run yourself.")
+            rule.onNodeWithText("Odysseus").performClick()
+            rule.onNodeWithText("API token").performClick()
+            waitForText("A limited agent")
+            shot("connect-odysseus-token")
+            rule.onNodeWithText("Sign in").performClick()
+            waitForText("The full agent")
+            shot("connect-odysseus")
+            rule.onNode(hasSetTextAction() and hasText("Address")).performTextInput(ody.url("/").toString().trimEnd('/'))
+            rule.onNode(hasSetTextAction() and hasText("User name")).performScrollTo().performTextInput("anna")
+            rule.onNode(hasSetTextAction() and hasText("Password")).performScrollTo().performTextInput(FakeOdysseus.PASSWORD)
+            rule.onNode(hasText("Connect") and hasClickAction()).performClick()
+            waitForText("Signed in as anna until")
+            waitForText("Dinner with Anna")
+            shot("agent-odysseus")
+
+            rule.onNodeWithText("New session").performClick()
+            waitForText("What should Sir SlopALot do?")
+            rule.onNode(hasSetTextAction()).performTextInput("Mail Anna that Friday works")
+            rule.onNodeWithContentDescription("Send").performClick()
+            waitForText("Allow for this task")
+            rule.waitForIdle()
+            captureScreenRoboImage(File(out, "session-approval-odysseus.png").path)
+            assertTrue(rule.onAllNodesWithText("Allow once").fetchSemanticsNodes().isEmpty())
+            rule.onNodeWithText("Allow for this task").performClick()
+            waitForText("Anna has your mail.")
+            assertEquals("approve_task", odysseus.posts.last()["tool_approval_decision"])
+        } finally {
+            ody.close()
+        }
+    }
+
+    /** Odysseus's tasks on the same Scheduled screen (decisions 34 and 43). */
+    @Test fun odysseusScheduled() {
+        val odysseus = FakeOdysseus()
+        val ody = MockWebServer().apply { dispatcher = odysseus; start() }
+        try {
+            odysseus.signIns += "sess"
+            val agent = runBlocking {
+                graph.agents.load()
+                graph.agents.add("Penelope", ody.url("/").toString().trimEnd('/'), null, "sess", AgentKind.ODYSSEUS, SignIn("anna", System.currentTimeMillis() + 86_400_000))
+            }
+            show(start = listOf(HomeKey, AgentKey(agent.id)))
+            waitForText("1 of 2 active")
+            rule.onNodeWithText("Scheduled").performClick()
+            waitForText("Waiting for your OK. Allow it in Odysseus, under Tasks.")
+            rule.onNodeWithText("Morning news").performClick()
+            waitForText("Snow in the east")
+            waitForText("Built in")
+            shot("scheduled-odysseus")
+            // The built-in one can't be deleted, and the one without permission can't be run.
+            assertEquals(2, rule.onAllNodesWithContentDescription("Delete job").fetchSemanticsNodes().size)
+            rule.onAllNodesWithText("Pause")[0].performClick()
+            rule.waitUntil(5_000) { "POST/t_news/pause" in odysseus.taskActions }
+            waitForText("Open results")
+            rule.onNodeWithText("Open results").performClick()
+            waitForText("Dinner with Anna")
+        } finally {
+            ody.close()
+        }
+    }
+
+    /** What an agent can't do is hidden or said, and an ended sign-in offers the way back (decision 43). */
+    @Test fun odysseusLimitedAndSignedOut() {
+        val odysseus = FakeOdysseus()
+        val ody = MockWebServer().apply { dispatcher = odysseus; start() }
+        try {
+            val url = ody.url("/").toString().trimEnd('/')
+            val limited = runBlocking {
+                graph.agents.load()
+                graph.agents.add("Ended", url, null, "gone", AgentKind.ODYSSEUS, SignIn("anna", System.currentTimeMillis() + 86_400_000))
+                graph.agents.add("Penelope", url, null, FakeOdysseus.TOKEN, AgentKind.ODYSSEUS)
+            }
+            odysseus.askInWebApp("Mail Anna that Friday works")
+            show(start = listOf(HomeKey, AgentKey(limited.id)))
+            waitForText("Limited: connected with a token")
+            waitForText("Dinner with Anna")
+            shot("agent-limited")
+            rule.onNodeWithText("Dinner with Anna").performClick()
+            waitForText("Answer this in Odysseus")
+            rule.waitForIdle()
+            captureScreenRoboImage(File(out, "session-limited-question.png").path)
+            assertTrue(rule.onAllNodesWithText("Don't allow").fetchSemanticsNodes().isEmpty())
+        } finally {
+            ody.close()
+        }
+    }
+
+    @Test fun odysseusSignInAgain() {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(LocalNetwork.PERMISSION)
+        val odysseus = FakeOdysseus()
+        val ody = MockWebServer().apply { dispatcher = odysseus; start() }
+        try {
+            val url = ody.url("/").toString().trimEnd('/')
+            val agent = runBlocking {
+                graph.agents.load()
+                graph.agents.add("Penelope", url, null, "gone", AgentKind.ODYSSEUS, SignIn("anna", System.currentTimeMillis() + 86_400_000))
+            }
+            show(start = listOf(HomeKey, AgentKey(agent.id)))
+            waitForText("You're signed out")
+            shot("agent-signed-out")
+            rule.onNodeWithText("Sign in again").performClick()
+            waitForText("Use the same account")
+            rule.onNode(hasSetTextAction() and hasText("Password")).performTextInput(FakeOdysseus.PASSWORD)
+            rule.onNode(hasText("Sign in") and hasClickAction() and !isSelectable()).performClick()
+            waitForText("Signed in as anna until")
+            waitForText("Dinner with Anna")
+        } finally {
+            ody.close()
+        }
     }
 
     /** The license notice, every component, and the full AGPL text (decision 41). */

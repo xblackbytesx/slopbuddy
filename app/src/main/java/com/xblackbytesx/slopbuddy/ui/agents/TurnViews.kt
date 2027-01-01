@@ -147,7 +147,7 @@ fun LiveFooter(turn: LiveTurn, onReview: () -> Unit) {
         ) {
             Box(Modifier.size(8.dp).background(p.attention, CircleShape))
             Spacer(Modifier.width(12.dp))
-            Text("Waiting for your OK", style = MaterialTheme.typography.titleSmall, color = p.ink, modifier = Modifier.weight(1f))
+            Text(turn.approval?.answerIn?.let { "Answer this in $it" } ?: "Waiting for your OK", style = MaterialTheme.typography.titleSmall, color = p.ink, modifier = Modifier.weight(1f))
             Text("Review", style = MaterialTheme.typography.labelLarge, color = p.attention)
         }
         Phase.FAILED -> Note(turn.error?.let { "Stopped with a problem: $it" } ?: "Stopped with a problem.", p.attention)

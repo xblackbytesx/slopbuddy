@@ -63,6 +63,7 @@ import com.xblackbytesx.slopbuddy.agents.Activity
 import com.xblackbytesx.slopbuddy.agents.LiveTurn
 import com.xblackbytesx.slopbuddy.agents.Phase
 import com.xblackbytesx.slopbuddy.agents.TranscriptItem
+import com.xblackbytesx.slopbuddy.agents.abilities
 import com.xblackbytesx.slopbuddy.data.Agent
 import com.xblackbytesx.slopbuddy.notify.NotifyRules
 import com.xblackbytesx.slopbuddy.protocol.agent.ApprovalChoice
@@ -141,6 +142,7 @@ fun SessionScreen(graph: AppGraph, agentId: String, sessionId: String?, draftId:
                 settingUp = ui.sending != null || (live?.isActive == true && live?.runId == null),
                 onSend = { askNotifications(); sent++; vm.send(it) },
                 onStop = vm::stop,
+                canSteer = agent.abilities.steer,
                 agentName = agent.name,
                 photos = photos.map { it.path },
                 preparing = preparing,
@@ -245,7 +247,7 @@ private fun Transcript(
                     LiveFooter(live, onReview)
                 }
             }
-            item(key = "live-you") { YourTurn(live.yourText, Modifier.animateItem(), photos = live.yourPhotos) }
+            item(key = "live-you") { YourTurn(live.yourText, Modifier.animateItem(), photos = live.yourPhotos, photoCount = live.savedPhotos) }
         } else if (sending != null) {
             item(key = "live-you") { YourTurn(sending, Modifier.animateItem(), pending = true, photos = sendingPhotos) }
         }
@@ -264,6 +266,8 @@ private fun Composer(
     settingUp: Boolean,
     onSend: (String) -> Unit,
     onStop: () -> Unit,
+    /** Whether words can be added while it works; if not, the box keeps them until it is done. */
+    canSteer: Boolean,
     agentName: String,
     photos: List<String>,
     preparing: Int,
@@ -281,9 +285,9 @@ private fun Composer(
         PhotoStrip(photos, preparing, onRemovePhoto, Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp))
         MessageBox(
             field = field,
-            hint = if (running) "Add to what $agentName is doing" else "Message $agentName",
+            hint = if (!running) "Message $agentName" else if (canSteer) "Add to what $agentName is doing" else "$agentName is working",
             action = when {
-                running -> if (field.text.isNotBlank()) BoxAction.STEER else BoxAction.STOP
+                running -> if (canSteer && field.text.isNotBlank()) BoxAction.STEER else BoxAction.STOP
                 canSend -> BoxAction.SEND
                 else -> BoxAction.NONE
             },
@@ -334,7 +338,7 @@ private fun ApprovalSheet(
                 Spacer(Modifier.width(12.dp))
                 Column {
                     Text("${agent.name} asks first", style = MaterialTheme.typography.titleLarge, color = p.ink)
-                    Text("Nothing happens until you choose.", style = MaterialTheme.typography.bodySmall, color = p.inkMuted)
+                    Text(if (request.answerIn == null) "Nothing happens until you choose." else "Nothing happens until it's answered.", style = MaterialTheme.typography.bodySmall, color = p.inkMuted)
                 }
             }
             // However long the command is, all of it can be read and every answer stays on screen.
@@ -346,6 +350,25 @@ private fun ApprovalSheet(
             }
             if (problem != null) Text(problem, style = MaterialTheme.typography.bodySmall, color = p.attention)
             val choices = request.choices
+            request.answerIn?.let {
+                Text(
+                    "Answer this in $it. ${agent.name} is connected with a token, and a token can't say yes or no.",
+                    style = MaterialTheme.typography.bodyMedium, color = p.ink,
+                )
+            }
+            // A yes that reaches further than this one action says so, and is never the big button (decision 43).
+            if (ApprovalChoice.TASK in choices) {
+                FilledTonalButton(
+                    onClick = { answer(ApprovalChoice.TASK) },
+                    shape = SlopShapes.agentInput,
+                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = Slop.space.accentSoft, contentColor = p.ink),
+                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                ) { Text("Allow for this task") }
+                Text(
+                    "This action, and everything else it needs to finish this task, without asking again.",
+                    style = MaterialTheme.typography.bodySmall, color = p.inkMuted,
+                )
+            }
             if (ApprovalChoice.ONCE in choices) {
                 Button(
                     onClick = { answer(ApprovalChoice.ONCE) },

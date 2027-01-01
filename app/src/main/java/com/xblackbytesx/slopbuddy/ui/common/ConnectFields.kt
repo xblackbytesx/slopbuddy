@@ -87,10 +87,11 @@ fun SecretField(state: TextFieldState, label: String, what: String, supporting: 
 /**
  * Text for a [SecretField] that stays in this screen's memory only. An
  * ordinary remembered field is written, readable, into the state Android
- * keeps for the app when it closes it (decision 42).
+ * keeps for the app when it closes it (decision 42). Two secrets on one
+ * screen each need their own [name].
  */
 @Composable
-fun rememberSecretState(): TextFieldState = viewModel { SecretHolder() }.state
+fun rememberSecretState(name: String = "key"): TextFieldState = viewModel(key = "secret:$name") { SecretHolder() }.state
 
 private class SecretHolder : ViewModel() {
     val state = TextFieldState()

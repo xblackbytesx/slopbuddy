@@ -12,9 +12,11 @@ import com.xblackbytesx.slopbuddy.protocol.agent.ProviderModels
 import com.xblackbytesx.slopbuddy.protocol.agent.RunEvent
 import com.xblackbytesx.slopbuddy.protocol.agent.RunModel
 import com.xblackbytesx.slopbuddy.protocol.agent.RunRef
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import mockwebserver3.SocketEffect
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -49,9 +51,19 @@ class HermesAgentTest {
         try { agent().stop(run); fail() } catch (e: WireError.Server) { assertEquals(503, e.status) }
     }
 
+    @Test fun `a lost answer to a send is asked for again with the same key`() = runBlocking {
+        server.enqueue(MockResponse.Builder().onRequestStart(SocketEffect.CloseSocket()).build())
+        answer("""{"run_id":"run_1","status":"started"}""", 202)
+        assertEquals("run_1", agent().startRun("s1", "Hi", null, emptyList()))
+        // Every request that reached the server carried one and the same key.
+        val keys = generateSequence { server.takeRequest(100, TimeUnit.MILLISECONDS) }.map { it.headers["Idempotency-Key"] }.toList()
+        assertEquals(1, keys.filterNotNull().distinct().size)
+    }
+
     @Test fun `every approval choice keeps Hermes's name`() {
-        assertEquals(listOf("once", "session", "always", "deny"), ApprovalChoice.entries.map { it.wire })
-        ApprovalChoice.entries.forEach { assertEquals(it, approvalChoiceOf(it.wire)) }
+        val offered = ApprovalChoice.entries - ApprovalChoice.TASK
+        assertEquals(listOf("once", "session", "always", "deny"), offered.map { it.wire })
+        offered.forEach { assertEquals(it, approvalChoiceOf(it.wire)) }
     }
 
     @Test fun `a run's status becomes its ending, or null while it goes`() = runBlocking {

@@ -63,23 +63,34 @@ import com.xblackbytesx.slopbuddy.AppGraph
 import com.xblackbytesx.slopbuddy.agents.Activity
 import com.xblackbytesx.slopbuddy.agents.LiveTurn
 import com.xblackbytesx.slopbuddy.agents.Phase
+import com.xblackbytesx.slopbuddy.agents.abilities
 import com.xblackbytesx.slopbuddy.agents.describe
 import com.xblackbytesx.slopbuddy.data.Agent
+import com.xblackbytesx.slopbuddy.protocol.WireError
 import com.xblackbytesx.slopbuddy.protocol.agent.AgentSession
 import com.xblackbytesx.slopbuddy.ui.JobsKey
 import com.xblackbytesx.slopbuddy.ui.LocalNav
+import com.xblackbytesx.slopbuddy.ui.ReconnectKey
 import com.xblackbytesx.slopbuddy.ui.SessionKey
 import com.xblackbytesx.slopbuddy.ui.common.Portrait
 import com.xblackbytesx.slopbuddy.ui.common.TopBar
 import com.xblackbytesx.slopbuddy.ui.common.relativeTime
 import com.xblackbytesx.slopbuddy.ui.theme.Slop
 import com.xblackbytesx.slopbuddy.ui.theme.SlopShapes
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -90,6 +101,8 @@ data class SessionsUi(
     val refreshing: Boolean = false,
     val hasMore: Boolean = false,
     val error: String? = null,
+    /** The sign-in ended (decision 43): the page offers to sign in again instead of an error. */
+    val signedOut: Boolean = false,
 )
 
 class AgentViewModel(private val graph: AppGraph, val agentId: String) : ViewModel() {
@@ -106,6 +119,11 @@ class AgentViewModel(private val graph: AppGraph, val agentId: String) : ViewMod
 
     init {
         load(refresh = false)
+        // Signed in again or connected another way: start over with the new connection.
+        viewModelScope.launch {
+            graph.hub.agents.map { list -> list?.firstOrNull { it.id == agentId }?.sealedKey }.filterNotNull()
+                .distinctUntilChanged().drop(1).collect { load(refresh = true, quiet = true) }
+        }
         // A finished run changes titles and order: refresh quietly.
         viewModelScope.launch {
             graph.hub.runFinished.collect { if (it.agentId == agentId) load(refresh = true, quiet = true) }
@@ -125,7 +143,7 @@ class AgentViewModel(private val graph: AppGraph, val agentId: String) : ViewMod
                 throw e
             } catch (e: Exception) {
                 // Keep the last good list; say what failed.
-                _ui.update { it.copy(loading = false, refreshing = false, error = describe(e)) }
+                _ui.update { it.copy(loading = false, refreshing = false, error = describe(e), signedOut = e is WireError.SignedOut) }
             }
         }
     }
@@ -204,10 +222,11 @@ fun AgentScreen(graph: AppGraph, agentId: String) {
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     item(key = "header") { AgentHeader(agent, activity) }
+                    item(key = "connection") { ConnectionRow(agent, ui.signedOut) { nav.go(ReconnectKey(agentId)) } }
                     jobsSummary(jobs)?.let { summary ->
                         item(key = "scheduled") { ScheduledCard(summary) { nav.go(JobsKey(agentId)) } }
                     }
-                    if (ui.error != null) {
+                    if (ui.error != null && !ui.signedOut) {
                         item(key = "error") {
                             Text(ui.error!!, color = Slop.palette.attention, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 8.dp))
                         }
@@ -268,6 +287,32 @@ private fun AgentHeader(agent: Agent, activity: Activity) {
         }
     }
 }
+
+/** How the agent is connected, when that says something about what it can do or how long it lasts (decision 43). */
+@Composable
+private fun ConnectionRow(agent: Agent, signedOut: Boolean, onChange: () -> Unit) {
+    val p = Slop.palette
+    val signIn = agent.signIn
+    if (signIn == null && !agent.abilities.limited) return
+    val ended = signIn != null && (signedOut || signIn.until <= System.currentTimeMillis())
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 16.dp).clip(SlopShapes.agentCard)
+            .background(if (ended) p.attentionSoft else p.raised).padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            when {
+                ended -> "You're signed out. Sign-ins last a week."
+                signIn != null -> "Signed in as ${signIn.username} until ${SIGN_IN_DAY.format(Instant.ofEpochMilli(signIn.until).atZone(ZoneId.systemDefault()))}"
+                else -> "Limited: connected with a token. Approvals, scheduled tasks, mail, calendar and files need a sign-in."
+            },
+            style = MaterialTheme.typography.bodyMedium, color = if (ended) p.ink else p.inkMuted, modifier = Modifier.weight(1f).padding(vertical = 6.dp),
+        )
+        TextButton(onClick = onChange) { Text(if (ended) "Sign in again" else "Change", color = if (ended) p.attention else Slop.space.accent) }
+    }
+}
+
+private val SIGN_IN_DAY = DateTimeFormatter.ofPattern("MMMM d", Locale.US)
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable

@@ -12,6 +12,7 @@ import com.xblackbytesx.slopbuddy.protocol.hermes.toAgent
 import com.xblackbytesx.slopbuddy.ui.agents.JobsUi
 import com.xblackbytesx.slopbuddy.ui.agents.PickRow
 import com.xblackbytesx.slopbuddy.ui.agents.deliveryWords
+import com.xblackbytesx.slopbuddy.ui.agents.jobScheduleWords
 import com.xblackbytesx.slopbuddy.ui.agents.jobTitle
 import com.xblackbytesx.slopbuddy.ui.agents.jobsSummary
 import com.xblackbytesx.slopbuddy.ui.agents.nextRunWords
@@ -30,6 +31,21 @@ import org.junit.Test
 
 class JobWordsTest {
     private val en = Locale.UK
+
+    @Test fun `a time in another zone says which, and built-in jobs are not counted as yours`() {
+        val now = Instant.parse("2027-01-01T12:00:00Z")
+        val amsterdam = java.time.ZoneId.of("Europe/Amsterdam")
+        fun words(cron: String, zone: String?) = jobScheduleWords(AgentJob("a", schedule = cron, zone = zone), now, amsterdam, en)
+        assertEquals("Every day at 08:00", words("0 8 * * *", "Europe/Amsterdam"))
+        assertEquals("the same clock, by another name", "Every day at 08:00", words("0 8 * * *", "Europe/Berlin"))
+        assertEquals("Every day at 08:00 (UTC)", words("0 8 * * *", "UTC"))
+        assertEquals("Every day at 08:00 (New York time)", words("0 8 * * *", "America/New_York"))
+        assertEquals("Every 2 hours", words("0 */2 * * *", "UTC"))
+        assertEquals("Every day at 08:00", words("0 8 * * *", null))
+        val mine = AgentJob("a")
+        assertEquals("1 scheduled", jobsSummary(JobsUi(listOf(mine, AgentJob("b", builtIn = true)), loading = false), now))
+        assertEquals("Results go to a session of their own.", deliveryWords(listOf("session")))
+    }
 
     @Test fun `common cron patterns read as words`() {
         assertEquals("Every day at 08:00", scheduleWords("0 8 * * *", en))

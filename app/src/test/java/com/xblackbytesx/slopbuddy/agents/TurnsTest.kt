@@ -122,6 +122,29 @@ class TurnsTest {
         assertEquals(Phase.STOPPED, live().feed(RunEvent.Status(1, stopping = true), RunEvent.Cancelled(2)).phase)
     }
 
+    @Test fun `a final text replaces what the run said, never its steps or an earlier run`() {
+        val asked = ApprovalRequest("ap", null, null, listOf(ApprovalChoice.TASK))
+        val first = live().feed(RunEvent.Delta(1, "I'll do it."), RunEvent.ToolStarted(2, "mail", "a", "c1"), RunEvent.ApprovalRequested(3, asked))
+        val second = first.feed(RunEvent.ContinuedIn(null, "run_2"))
+        assertEquals("run_2" to null, second.runId to second.lastSeq)
+        assertEquals(Phase.WORKING to null, second.phase to second.approval)
+        val done = second.feed(
+            RunEvent.ToolStarted(0, "mail", "a", "c1"), RunEvent.ToolCompleted(1, "mail", null, false, "sent", "c1"),
+            RunEvent.Delta(2, "Se"), RunEvent.FinalText(3, "Sent."), RunEvent.Completed(4, null),
+        )
+        assertEquals(listOf("I'll do it.", "Sent."), done.parts.filterIsInstance<TurnPart.Prose>().map { it.text })
+        assertEquals(1, done.parts.filterIsInstance<TurnPart.Steps>().single().steps.size)
+        assertEquals(done.parts.size, done.parts.map { it.key }.distinct().size)
+        // Hearing it twice, from the answer and from the server, changes nothing.
+        assertEquals(second, second.feed(RunEvent.ContinuedIn(null, "run_2")))
+    }
+
+    @Test fun `text that was thinking after all folds away`() {
+        val t = live().feed(RunEvent.Delta(1, "Let me see"), RunEvent.TextWasThinking(2), RunEvent.Delta(3, "Yes."))
+        assertEquals(listOf("Let me see"), t.parts.filterIsInstance<TurnPart.Thinking>().map { it.text })
+        assertEquals(listOf("Yes."), t.parts.filterIsInstance<TurnPart.Prose>().map { it.text })
+    }
+
     @Test fun `truncated replay is remembered`() {
         assertTrue(live().feed(RunEvent.ReplayTruncated(null)).truncated)
     }

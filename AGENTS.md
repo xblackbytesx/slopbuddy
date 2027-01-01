@@ -17,7 +17,7 @@ servers you point it at.
 
 | Module | What it is |
 |---|---|
-| `protocol/` | Pure Kotlin JVM. Address policy, HTTP plumbing (`Wire`), SSE reader; `agent/` holds the interface and types every agent shares (43), `hermes/` the Hermes models, events, client and its `HermesAgent` mapping; `openai/` holds the OpenAI-compatible client, models and `ThinkTags`. No Android imports, so it is tested on the plain JVM. |
+| `protocol/` | Pure Kotlin JVM. Address policy, HTTP plumbing (`Wire`), SSE reader; `agent/` holds the interface and types every agent shares (43), `hermes/` the Hermes models, events, client and its `HermesAgent` mapping, `odysseus/` the same for Odysseus; `openai/` holds the OpenAI-compatible client, models and `ThinkTags`. No Android imports, so it is tested on the plain JVM. |
 | `app/` | Compose UI, the run hub, storage and security. |
 | `app/.../agents/` | `AgentHub` (owns live runs), `Turns` (transcript shape and the live-turn reducer). |
 | `app/.../chats/` | `ChatHub` (owns answers being written, titles). |
@@ -546,19 +546,19 @@ servers you point it at.
     prepared. Sessions and chats share one `MessageBox`. In CI only the
     release job may write to the repository.
 
-43. **Odysseus agents, by sign-in or token (approved 2027-01-01; only the
-    shared interface is built).** Owner request. Odysseus joins the Agents space
+43. **Odysseus agents, by sign-in or token (approved and built
+    2027-01-01).** Owner request. Odysseus joins the Agents space
     (2) next to Hermes: its runs also outlive the screen and it also asks
-    for approval. Based on its source (v1.0.4, see "Odysseus API notes"),
-    not yet on a live server.
+    for approval. Based on its source (v1.0.4, see "Odysseus API notes");
+    connecting to a live 1.0.7 confirmed by the owner the same day.
     *Shared interface:* `:protocol` gets a small agent interface (sessions,
     history, runs, answers to approvals, models, photos, jobs) with its own
     neutral types and a list of what this agent can do. `HermesClient` goes
     behind it first, with no change in behavior and all tests green, before
     any Odysseus code. Built 2027-01-01: `AgentClient` in `protocol/agent/`,
-    with `HermesAgent` mapping `HermesClient` to it. The list of what an
-    agent can do comes with the Odysseus client, as Hermes does all of it;
-    a missing scheduler is already `jobs() == null`. Screens ask what an
+    with `HermesAgent` mapping `HermesClient` to it. `AgentAbilities`
+    lists what an agent can do (steer, limited); a missing scheduler is
+    `jobs() == null`. Screens ask what an
     agent can do, never which kind it is; what it can't do is hidden.
     *Declared, not guessed:* adding an agent starts with "Hermes" or
     "Odysseus" (as in 20). Agents saved before this are Hermes.
@@ -588,11 +588,30 @@ servers you point it at.
     "Allow once" only for a single exact action; for anything wider it only
     opens the session. There is no steering and a second message cancels the
     run, so Send is off while it works. Odysseus has no idempotency key: a
-    send without an answer is never repeated blindly; the hub first checks
-    the run status and the saved history.
+    send without an answer is never repeated blindly; the client first checks
+    the run status and the saved history, and says so if it still can't
+    tell. OkHttp may not repeat it either (a one-shot body). Opening a
+    session also picks up a run or a waiting question that began in the web
+    app (`AgentHub.adopt`).
+    *Connecting:* `/api/auth/status` is read before anything secret is sent;
+    an address that isn't an Odysseus, one too old (no `auth_enabled` in
+    that answer: no approvals or run ids either), or one with sign-in turned
+    off, is refused (as in 7), each with its own message. The images under
+    `ghcr.io/pewdiepie-archdaemon` stopped in July 2026 and are too old; the
+    project publishes under `ghcr.io/odysseus-dev` now.
+    *Scheduled tasks (34):* the same card and screen, for a sign-in only.
+    Times show their zone when the phone's clock differs. The last result
+    (Odysseus gives its first 500 characters) is shown, and "Open results"
+    goes to the session it landed in. Odysseus's 11 built-in housekeeping
+    tasks sit apart under "Built in", are not counted on the agent page and
+    have no Delete, as they return by themselves. A task that needs your
+    permission says to allow it in Odysseus: that grants it lasting rights,
+    so it is reviewed where all its settings show.
     *Backups (39):* tokens are included like Hermes keys; sign-ins are not,
     so a new phone signs in again. Removing a signed-in agent also signs it
-    out on the server, best effort.
+    out on the server, best effort, and so does replacing a sign-in with a
+    new one or a token. Restoring over an agent signed in on this phone with
+    the same account keeps that sign-in.
     *Not included:* screens for email, notes, calendar or documents (ask the
     agent), pairing by QR code (it carries only plain http addresses), and
     changing Auto or YOLO.
@@ -615,10 +634,10 @@ sessions, and the actions your agent can take on your behalf.
 | Agent output trying to phone home | No remote images, no HTML, links confirmed with their host (18). |
 | The agent doing something you did not want | Approval sheet before risky actions; "always" needs a second confirm (19). |
 | Logs leaking prompts or keys | Logging stripped from release builds; key-holding types hide it in toString (4, 8). |
-| An agent with auth turned off | Refused at connect time (7). |
+| An agent with auth turned off | Refused at connect time (7, 43). |
 | Chat history read off the phone | Only in no-backup storage, protected by the phone's encryption; never backed up (21). |
 | Notifications revealing work on the lock screen | Private visibility: content on the lock screen only if the phone's sensitive-notifications setting allows it; commands never in a notification (29, 32). |
-| Approving from a notification on a stolen phone, or a stale one | Unlock required; once/deny only; only the exact waiting request (29). |
+| Approving from a notification on a stolen phone, or a stale one | Unlock required; once/deny only, and no buttons when a yes would cover more than one action (43); only the exact waiting request (29). |
 | A tap deleting a scheduled job by accident | Delete needs a confirm that offers pausing instead (34). |
 | Shared content sent without you seeing it | A share only fills a message box; you press Send (36). |
 | Someone with your unlocked phone exporting keys | A backup with connections needs your fingerprint or screen lock first (39). |
@@ -671,39 +690,52 @@ certificate pinning per agent.
 
 ## Odysseus API notes (v1.0.4, for decision 43)
 
-Read from the source on 2027-01-01; nothing here has been run yet.
+Read from the source on 2027-01-01 and built against `FakeOdysseus`;
+only connecting has been confirmed on a real Odysseus (1.0.7) so far.
 
 - Token: `Authorization: Bearer ody_...`. Allowed routes are listed in
   `src/api_token_capabilities.py`; anything else is 403. Sign-in:
   `POST /api/auth/login {username, password, totp_code, remember}` sets the
   `odysseus_session` cookie (7 days, not extended by use);
   `POST /api/auth/logout`. One 401 covers a wrong name, password or code.
-- Check: `GET /api/companion/ping` and `/info` (version, owner). Both ways.
+- Check: `GET /api/auth/status` is public (`auth_enabled`);
+  `GET /api/companion/info` gives version and owner, both ways.
 - Sessions: `GET /api/sessions` (a plain list, all at once),
   `POST /api/session`, `PATCH` and `DELETE /api/session/{id}`, and
   `POST /api/session/{id}/archive` and `/important` (our pin). Bodies are
   form fields. `GET /api/history/{id}?limit&offset` (100 at most); tool
-  steps are in each message's `metadata.tool_events`.
+  steps are in each message's `metadata.tool_events`. Deleting a starred
+  session is 403.
 - Runs: `POST /api/chat_stream` (form: `message`, `session`, `mode=agent`,
   `attachments` as a JSON list of ids) answers with SSE and the
   `X-Odysseus-Run-Id` header. `GET /api/chat/resume/{session}` replays from
-  the start, and is 404 once the run ended. Also `POST /api/chat/stop/{session}`
+  the start, and is 404 as soon as the run isn't running. Also
+  `POST /api/chat/stop/{session}`, which needs the run's own
+  `X-Odysseus-Run-Id`; a stopped stream just ends, without `[DONE]`,
   and `GET /api/chat/stream_status/{session}`. Runs live in server memory:
-  a restart loses them.
+  a restart loses them. Trap: web search is off unless
+  `allow_web_search=true` is sent, but the shell is on unless
+  `allow_bash` says no, so SlopBuddy leaves it to the account's rights.
 - Events: `delta` (with `thinking`), `tool_start`, `tool_progress`,
   `tool_output`, `ask_user`, `final_response` (replaces the text so far),
   `message_saved`, `event: error`, `[DONE]`. They carry no sequence number,
-  so a resume rebuilds the turn from empty.
+  so a resume rebuilds the turn from empty; the client numbers them by
+  their place in the stream.
 - Approvals: `ask_user` with `kind: "tool_approval"`, `approval_id`,
   `action` and `options`; valid for 10 minutes. Answer with another
   `POST /api/chat_stream` carrying `tool_approval_id` and
   `tool_approval_decision`. Trap: `approve` means the whole chat;
   `approve_task` means this task, or once when its label says "Allow once".
 - Models: `GET /api/companion/models`; the choice is saved on the session
-  with `PATCH` (`model`, `endpoint_url`, `endpoint_id` together).
+  with `PATCH` (`model`, `endpoint_url`, `endpoint_id` together), and
+  each run takes `selected_model` and `selected_endpoint_id`.
 - Photos: `POST /api/upload` (multipart `files`), then the ids.
-- Scheduled, sign-in only: `GET /api/tasks`, `POST /api/tasks/{id}/run`,
-  `/pause`, `/resume`, and `DELETE /api/tasks/{id}`.
+- Scheduled, sign-in only: `GET /api/tasks?include_last_run=true`,
+  `POST /api/tasks/{id}/run` (409 while it runs), `/pause`, `/resume`, and
+  `DELETE /api/tasks/{id}`. `scheduled_day` counts from Monday = 0; no
+  `timezone` means UTC. Trap: until `tasks_opened` is set (opening Tasks in
+  the web app), listing switches paused built-in tasks back on; SlopBuddy
+  says so when a pause doesn't stick.
 
 ## OpenAI-compatible API notes
 
@@ -733,7 +765,8 @@ make release       # signed release APK (make keystore once)
 `ScreenshotTest` runs the real app (root, hub, OkHttp, SSE) against
 `FakeHermes`, a MockWebServer with Hermes 1.0 shapes; the approval
 screenshot doubles as the end-to-end test of connect, start a run, stream,
-and get asked. The Chats pictures run against `FakeConverge` (personas,
+and get asked. `OdysseusHubTest` and the Odysseus pictures do the same
+against `FakeOdysseus` (1.0.4 shapes), both ways to connect. The Chats pictures run against `FakeConverge` (personas,
 reasoning, usage, a title); `ChatHubTest` covers saving, stop, failure,
 regenerate, edit, titles, search and the photo window against it with an
 in-memory Room; `ChatDbMigrationTest` builds a version 1 database from
@@ -767,9 +800,11 @@ in `docs/screenshots/`.
 - **M3.7: Photos in chats and backups, built 2026-12-13, device-untested.**
   Photos in chats (38), encrypted backups with restore per section and
   daily backups to a folder (39), the no-server boundary (40).
-- **M4: Odysseus agents, in progress (43).** In order: the shared agent
+- **M4: Odysseus agents, built 2027-01-01 (43).** In order: the shared agent
   interface with Hermes behind it (built 2027-01-01); the Odysseus client with both ways
-  to connect, sessions, runs, approvals, models and photos; scheduled tasks.
+  to connect, sessions, runs, approvals, models and photos (connecting
+  confirmed on a real 1.0.7, the rest not yet); scheduled tasks (untested
+  on a real Odysseus).
 - **Later.** Native Anthropic Messages API; app lock and FLAG_SECURE
   option; per-agent certificate pinning; files from the agent (parked
 2026-12-13: Hermes's API serves none, a read-only file server per

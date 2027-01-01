@@ -4,6 +4,7 @@
 package com.xblackbytesx.slopbuddy.protocol.hermes
 
 import com.xblackbytesx.slopbuddy.protocol.WireError
+import com.xblackbytesx.slopbuddy.protocol.agent.AgentAbilities
 import com.xblackbytesx.slopbuddy.protocol.agent.AgentClient
 import com.xblackbytesx.slopbuddy.protocol.agent.AgentJob
 import com.xblackbytesx.slopbuddy.protocol.agent.AgentMessage
@@ -17,25 +18,37 @@ import com.xblackbytesx.slopbuddy.protocol.agent.RunEvent
 import com.xblackbytesx.slopbuddy.protocol.agent.RunImage
 import com.xblackbytesx.slopbuddy.protocol.agent.RunModel
 import com.xblackbytesx.slopbuddy.protocol.agent.RunRef
+import java.util.UUID
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 
 /** Hermes as an [AgentClient] (decision 43); [client] speaks its wire format. */
 class HermesAgent(private val client: HermesClient) : AgentClient {
+    override val abilities get() = ABILITIES
+
     override suspend fun sessions(limit: Int, offset: Int): AgentSessionPage {
         val page = client.sessions(limit, offset)
         return AgentSessionPage(page.data.map { it.toAgent() }, page.hasMore)
     }
 
     override suspend fun session(id: String): AgentSession = client.session(id).toAgent()
-    override suspend fun createSession(): AgentSession = client.createSession().toAgent()
+    override suspend fun createSession(model: RunModel?): AgentSession = client.createSession().toAgent()
     override suspend fun updateSession(id: String, title: String?, pinned: Boolean?, archived: Boolean?): AgentSession =
         client.updateSession(id, title, pinned, archived).toAgent()
     override suspend fun deleteSession(id: String) = client.deleteSession(id)
 
     override suspend fun messages(sessionId: String): List<AgentMessage> = client.messages(sessionId).data.map { it.toAgent() }
 
-    override suspend fun startRun(sessionId: String, text: String, idempotencyKey: String, model: RunModel?, images: List<RunImage>): String =
-        client.startRun(sessionId, text, idempotencyKey, model, images).runId
+    /** One retry with the same key: after a lost answer Hermes returns the same run, never a second one. */
+    override suspend fun startRun(sessionId: String, text: String, model: RunModel?, images: List<RunImage>): String {
+        val key = UUID.randomUUID().toString()
+        return try {
+            client.startRun(sessionId, text, key, model, images)
+        } catch (e: WireError.Unreachable) {
+            delay(800)
+            client.startRun(sessionId, text, key, model, images)
+        }.runId
+    }
 
     override fun runEvents(run: RunRef, afterSeq: Long?, onOpen: () -> Unit): Flow<RunEvent> = client.runEvents(run.runId, afterSeq, onOpen)
 
@@ -48,8 +61,10 @@ class HermesAgent(private val client: HermesClient) : AgentClient {
         }
     }
 
-    override suspend fun answer(run: RunRef, request: ApprovalRequest, choice: ApprovalChoice) =
+    override suspend fun answer(run: RunRef, request: ApprovalRequest, choice: ApprovalChoice): RunEvent? {
         unlessOver("approval_not_pending") { client.respondToApproval(run.runId, choice, request.requestId) }
+        return null // The same run goes on.
+    }
 
     override suspend fun stop(run: RunRef) = unlessOver("run_not_active") { client.stop(run.runId) }
 
@@ -87,18 +102,23 @@ class HermesAgent(private val client: HermesClient) : AgentClient {
             if (e.code != code) throw e
         }
     }
+
+    companion object {
+        val ABILITIES = AgentAbilities(steer = true, limited = false)
+    }
 }
 
 /** The names Hermes uses for the answers to an approval. */
 internal val ApprovalChoice.wire: String
     get() = when (this) {
         ApprovalChoice.ONCE -> "once"
+        ApprovalChoice.TASK -> error("Hermes never offers this")
         ApprovalChoice.SESSION -> "session"
         ApprovalChoice.ALWAYS -> "always"
         ApprovalChoice.DENY -> "deny"
     }
 
-internal fun approvalChoiceOf(wire: String): ApprovalChoice? = ApprovalChoice.entries.firstOrNull { it.wire == wire }
+internal fun approvalChoiceOf(wire: String): ApprovalChoice? = (ApprovalChoice.entries - ApprovalChoice.TASK).firstOrNull { it.wire == wire }
 
 fun HermesSession.toAgent() = AgentSession(
     id = id,

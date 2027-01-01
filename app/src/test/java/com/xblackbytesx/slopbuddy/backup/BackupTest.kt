@@ -5,7 +5,9 @@ package com.xblackbytesx.slopbuddy.backup
 
 import android.net.Uri
 import androidx.room.Room
+import com.xblackbytesx.slopbuddy.data.AgentKind
 import com.xblackbytesx.slopbuddy.data.AgentStore
+import com.xblackbytesx.slopbuddy.data.SignIn
 import com.xblackbytesx.slopbuddy.data.Prefs
 import com.xblackbytesx.slopbuddy.data.ServerKind
 import com.xblackbytesx.slopbuddy.data.ServerStore
@@ -202,6 +204,28 @@ class BackupTest {
         assertEquals(RunModel("claude-sonnet-5.5", "openrouter"), new.models.get(agentId, "s1"))
         assertEquals(ThemeMode.DARK, new.prefs.theme.value)
         assertTrue("no chats were asked for", new.chats.everything().isEmpty())
+    }
+
+    @Test fun `tokens travel in a backup, sign-ins never do`(): Unit = runBlocking {
+        old.agents.load()
+        val token = old.agents.add("Limited", "https://ody.example.org", null, "ody_secret", AgentKind.ODYSSEUS)
+        val signed = old.agents.add("Full", "https://ody.example.org", null, "session-secret", AgentKind.ODYSSEUS, SignIn("anna", 99))
+        old.servers.load()
+        val file = backup(setOf(Section.CONFIG))
+        val key = new.backups.preview(ByteArrayInputStream(file), "six random words in a row").key
+        new.backups.restore(ByteArrayInputStream(file), key, setOf(Section.CONFIG))
+        val back = new.agents.find(token.id)!!
+        assertEquals(AgentKind.ODYSSEUS to null, back.kind to back.signIn)
+        assertEquals("ody_secret", new.key(back.sealedKey, back.id))
+        // The new phone knows the account, and that it has to sign in.
+        val full = new.agents.find(signed.id)!!
+        assertEquals("" to SignIn("anna", 0), full.sealedKey to full.signIn)
+
+        // Restoring over an agent that is signed in leaves that sign-in alone.
+        new.agents.reconnect(signed.id, "fresh-session", SignIn("anna", 123))
+        new.backups.restore(ByteArrayInputStream(file), key, setOf(Section.CONFIG))
+        val kept = new.agents.find(signed.id)!!
+        assertEquals("fresh-session" to SignIn("anna", 123), new.key(kept.sealedKey, kept.id) to kept.signIn)
     }
 
     @Test fun `chats alone come back with their photos, and the newer copy wins`(): Unit = runBlocking {

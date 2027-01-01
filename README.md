@@ -2,7 +2,7 @@
 
 A calm Android app for the AI agents and models you run yourself.
 Hand work to your [Hermes](https://github.com/NousResearch/hermes-agent)
-agent, watch it get done, and say yes or no before anything risky. Or just
+or [Odysseus](https://github.com/odysseus-dev/odysseus) agent, watch it get done, and say yes or no before anything risky. Or just
 chat with your own models, Converge personas included.
 
 [![Android](https://github.com/xblackbytesx/slopbuddy/actions/workflows/android.yml/badge.svg)](https://github.com/xblackbytesx/slopbuddy/actions/workflows/android.yml)
@@ -74,13 +74,15 @@ for you.
 **Agents**
 - Connect a Hermes agent (1.0 or newer) with its address and API key.
   Profiles are supported.
+- Connect an Odysseus agent by signing in, or with an API token for a
+  limited one.
 - Browse, rename, pin and delete sessions, or start a new one.
 - Watch the agent work: its answer as it is written, its steps as one
   readable line ("Ran 2 commands and searched the web") that opens to
   every command and result.
 - Approvals: when the agent wants to do something risky, a sheet shows
-  what and the exact command. Allow once, for this session, or not at all.
-- Send a follow-up while it works to steer it, or stop it.
+  what and the exact command. Allow it once, allow more, or not at all.
+- Stop it while it works, or send a Hermes agent a follow-up to steer it.
 - Show your agent photos: pick up to ten for a message. They are made
   smaller and their location and camera details are removed first.
 - Share to SlopBuddy from any app: a link, some text or photos land in
@@ -89,7 +91,8 @@ for you.
 - Pick another model for one session from the models your agent can use;
   the agent's default stays as it is everywhere else.
 - See what your agent does on a schedule: when each job runs next, how
-  its last run went, and run it now, pause, resume or delete it. To make
+  its last run went, and run it now, pause, resume or delete it. For
+  Odysseus this needs a sign-in. To make
   a new one, just ask your agent.
 - Work keeps going when you leave the screen, lose the connection or the
   phone closes the app. SlopBuddy picks it back up where it was.
@@ -167,12 +170,27 @@ attached too.
 
 ## Connecting your agent
 
+**Hermes**
+
 1. On the Hermes host, turn on the API server and set `API_SERVER_KEY`.
 2. In SlopBuddy, tap **Connect an agent**, give it a name, and enter the
    address (for example `https://hermes.example.org` or
    `http://192.168.1.20:8642`) and the key.
 3. SlopBuddy checks the agent before saving it. An agent without a key,
    or one that is too old, is turned away with the reason.
+
+**Odysseus** (1.0.4 or newer, from `ghcr.io/odysseus-dev/odysseus`)
+
+1. In SlopBuddy, tap **Connect an agent**, pick **Odysseus**, and enter the
+   address you open it at in a browser.
+2. Choose how to connect:
+   - **Sign in** with your user name, password and two-step code. This is
+     the full agent, approvals and scheduled tasks included. Your password is not saved, and
+     you sign in again every week.
+   - **API token**, made by an admin in Odysseus with the `chat` scope. It
+     works until you revoke it, but can't approve actions or use mail,
+     calendar, files or scheduled tasks.
+3. You can switch later on the agent's page. Your sessions stay the same.
 
 ## Adding a chat server
 
@@ -205,8 +223,8 @@ are signed.
 
 ## About the pictures
 
-The screenshots come from the tests, against a pretend Hermes server and a
-pretend Converge. The sessions and chats in them are made up.
+The screenshots come from the tests, against pretend Hermes, Odysseus
+and Converge servers. The sessions and chats in them are made up.
 
 ## License
 

@@ -22,6 +22,7 @@ import com.xblackbytesx.slopbuddy.chats.ChatHub
 import com.xblackbytesx.slopbuddy.data.AgentStore
 import com.xblackbytesx.slopbuddy.data.Prefs
 import com.xblackbytesx.slopbuddy.data.ServerStore
+import com.xblackbytesx.slopbuddy.data.SignIn
 import com.xblackbytesx.slopbuddy.data.chat.ChatDb
 import com.xblackbytesx.slopbuddy.data.chat.ChatStore
 import com.xblackbytesx.slopbuddy.notify.Notifier
@@ -32,8 +33,10 @@ import com.xblackbytesx.slopbuddy.security.SecretCodec
 import com.xblackbytesx.slopbuddy.security.confirmIdentity
 import com.xblackbytesx.slopbuddy.share.DraftStore
 import com.xblackbytesx.slopbuddy.share.PhotoPrep
+import com.xblackbytesx.slopbuddy.protocol.agent.AgentClient
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -41,6 +44,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class SlopBuddyApp : Application() {
     val graph: AppGraph by lazy { AppGraph(this) }
@@ -185,11 +189,41 @@ class AppGraph(
      * Erases an agent's key and everything this phone keeps about it, even
      * if you leave the screen. False: the phone couldn't, and it is still there.
      */
-    suspend fun removeAgent(agentId: String): Boolean = erased {
-        // Out of the store first: from then on nothing can open its key again.
-        agents.remove(agentId)
-        hub.forget(agentId)
-        hub.sessionModels.forgetAgent(agentId)
+    suspend fun removeAgent(agentId: String): Boolean {
+        val signedIn = signedInClient(agentId)
+        val removed = erased {
+            // Out of the store first: from then on nothing can open its key again.
+            agents.remove(agentId)
+            hub.forget(agentId)
+            hub.sessionModels.forgetAgent(agentId)
+        }
+        if (removed) signOut(signedIn)
+        return removed
+    }
+
+    /** Connects an agent another way, or again, and ends the sign-in it had (decision 43). */
+    suspend fun reconnectAgent(agentId: String, key: String, signIn: SignIn?) {
+        val before = signedInClient(agentId)
+        agents.reconnect(agentId, key, signIn)
+        signOut(before)
+    }
+
+    /** The client of an agent that is signed in, while its session can still be opened. */
+    private suspend fun signedInClient(agentId: String): AgentClient? {
+        if (agents.find(agentId)?.signIn == null) return null
+        return try {
+            hub.client(agentId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null // A locked phone, or nothing saved: the server lets the session run out by itself.
+        }
+    }
+
+    /** Best effort, and nobody waits for it: a session that isn't ended runs out by itself. */
+    private fun signOut(client: AgentClient?) {
+        if (client == null) return
+        scope.launch { withTimeoutOrNull(15_000) { runCatching { client.signOut() } } }
     }
 
     /** Erases a chat server's key; its chats stay (decision 20). */

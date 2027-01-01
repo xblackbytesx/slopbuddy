@@ -5,7 +5,7 @@ package com.xblackbytesx.slopbuddy.protocol.agent
 
 import kotlinx.serialization.Serializable
 
-/** One event of a run. [seq] is its replay position, where the agent's server keeps one. */
+/** One event of a run. [seq] is its replay position; null for what was found out another way. */
 sealed interface RunEvent {
     val seq: Long?
 
@@ -13,6 +13,10 @@ sealed interface RunEvent {
     /** Commentary between tool calls; [alreadyStreamed] means the deltas already carried it. */
     data class Interim(override val seq: Long?, val text: String, val alreadyStreamed: Boolean) : RunEvent
     data class Reasoning(override val seq: Long?, val text: String) : RunEvent
+    /** The text since the last step turned out to be thinking. */
+    data class TextWasThinking(override val seq: Long?) : RunEvent
+    /** Replaces everything this run has said so far; its steps stay. */
+    data class FinalText(override val seq: Long?, val text: String) : RunEvent
     data class ToolStarted(override val seq: Long?, val tool: String, val preview: String?, val callId: String?) : RunEvent
     data class ToolCompleted(
         override val seq: Long?,
@@ -29,6 +33,8 @@ sealed interface RunEvent {
     data class Completed(override val seq: Long?, val output: String?) : RunEvent
     data class Failed(override val seq: Long?, val error: String?) : RunEvent
     data class Cancelled(override val seq: Long?) : RunEvent
+    /** The same work goes on in another run: what follows an approval, for some agents. */
+    data class ContinuedIn(override val seq: Long?, val runId: String) : RunEvent
     /** The server dropped old events; the transcript must be reloaded afterwards. */
     data class ReplayTruncated(override val seq: Long?) : RunEvent
     data class Unknown(override val seq: Long?, val name: String) : RunEvent
@@ -39,11 +45,14 @@ data class ApprovalRequest(
     val requestId: String?,
     val command: String?,
     val description: String?,
-    /** The answers this request takes; never empty. */
+    /** The answers this request takes; empty when it can't be answered here. */
     val choices: List<ApprovalChoice>,
+    /** Where to answer it instead, when [choices] is empty. */
+    val answerIn: String? = null,
 )
 
-enum class ApprovalChoice { ONCE, SESSION, ALWAYS, DENY }
+/** TASK: this action and everything else the agent needs to finish the same task. */
+enum class ApprovalChoice { ONCE, TASK, SESSION, ALWAYS, DENY }
 
 /** A run, named the way every agent can find it again. */
 data class RunRef(val sessionId: String, val runId: String)

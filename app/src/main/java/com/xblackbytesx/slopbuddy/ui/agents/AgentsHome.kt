@@ -41,6 +41,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.ui.LocalNavAnimatedContentScope
 import com.xblackbytesx.slopbuddy.AppGraph
 import com.xblackbytesx.slopbuddy.agents.Activity
+import com.xblackbytesx.slopbuddy.agents.abilities
 import com.xblackbytesx.slopbuddy.data.Agent
 import com.xblackbytesx.slopbuddy.ui.AddAgentKey
 import com.xblackbytesx.slopbuddy.ui.AgentKey
@@ -61,7 +62,7 @@ fun AgentsHome(graph: AppGraph) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             EmptyState(
                 title = "Your agents live here",
-                body = "Connect a Hermes agent and hand it work. It keeps going while you do other things, and asks before anything risky.",
+                body = "Connect a Hermes or Odysseus agent and hand it work. It keeps going while you do other things, and asks before anything risky.",
                 modifier = Modifier.padding(bottom = 80.dp),
             ) {
                 Button(
@@ -138,7 +139,7 @@ private fun AgentCard(graph: AppGraph, agent: Agent, modifier: Modifier, onClick
 
 fun hostOf(agent: Agent): String {
     val url = agent.baseUrl.toHttpUrlOrNull() ?: return agent.baseUrl
-    return url.host + (agent.profile?.let { " · $it" } ?: "")
+    return url.host + (agent.profile?.let { " · $it" } ?: "") + if (agent.abilities.limited) " · Limited" else ""
 }
 
 /** The portrait flies between the agent list and the agent page. */

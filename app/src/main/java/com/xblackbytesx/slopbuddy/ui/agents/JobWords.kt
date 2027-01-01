@@ -26,6 +26,18 @@ val AgentJob.State.label: String
         AgentJob.State.DONE -> "Done"
     }
 
+/**
+ * [scheduleWords] of a job, with its time zone when a clock there shows
+ * another time than the phone's: "Every day at 08:00 (UTC)".
+ */
+fun jobScheduleWords(job: AgentJob, now: Instant = Instant.now(), phone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault()): String {
+    val words = scheduleWords(job.schedule, locale)
+    val zone = job.zone?.let { runCatching { ZoneId.of(it) }.getOrNull() } ?: return words
+    val hasTime = " at " in words && !words.startsWith("Every hour")
+    if (!hasTime || zone.rules.getOffset(now) == phone.rules.getOffset(now)) return words
+    return words + if ('/' in zone.id) " (${zone.id.substringAfterLast('/').replace('_', ' ')} time)" else " (${zone.id})"
+}
+
 /** The job's name, or the first line of what it is asked to do. */
 fun jobTitle(job: AgentJob): String =
     job.name?.takeIf { it.isNotBlank() }
@@ -97,7 +109,10 @@ fun deliveryWords(targets: List<String>): String {
         when (t) {
             "local" -> "the agent's server"
             "origin" -> "where the job was made"
-            else -> t.substringBefore(':').replaceFirstChar { it.titlecase(Locale.ROOT) }
+            "session" -> "a session of their own"
+            "notification" -> "the agent's own app"
+            "email" -> "your email"
+            else -> t.removePrefix("mcp__").substringBefore("__").substringBefore(':').replaceFirstChar { it.titlecase(Locale.ROOT) }
         }
     }.distinct()
     return "Results go to " + when (names.size) {

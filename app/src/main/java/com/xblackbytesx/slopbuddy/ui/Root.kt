@@ -35,6 +35,7 @@ import com.xblackbytesx.slopbuddy.AppGraph
 import com.xblackbytesx.slopbuddy.ui.agents.AddAgentScreen
 import com.xblackbytesx.slopbuddy.ui.agents.AgentScreen
 import com.xblackbytesx.slopbuddy.ui.agents.JobsScreen
+import com.xblackbytesx.slopbuddy.ui.agents.ReconnectScreen
 import com.xblackbytesx.slopbuddy.ui.agents.SessionScreen
 import com.xblackbytesx.slopbuddy.ui.chats.AddServerScreen
 import com.xblackbytesx.slopbuddy.ui.chats.ChatScreen
@@ -61,6 +62,8 @@ import kotlinx.serialization.Serializable
 @Serializable data object LicensesKey : NavKey
 @Serializable data class LicenseTextKey(val license: String) : NavKey
 @Serializable data class AgentKey(val agentId: String) : NavKey
+/** Signing in again, or connecting another way (decision 43). */
+@Serializable data class ReconnectKey(val agentId: String) : NavKey
 @Serializable data class JobsKey(val agentId: String) : NavKey
 /**
  * [sessionId] null: a new session, created on the first message.
@@ -137,6 +140,7 @@ fun SlopBuddyRoot(graph: AppGraph, start: List<NavKey> = listOf(HomeKey), opens:
                     entry<BackupKey> { BackupScreen(graph) }
                     entry<RestoreKey> { RestoreScreen(graph) }
                     entry<AgentKey> { key -> AgentScreen(graph, key.agentId) }
+                    entry<ReconnectKey> { key -> ReconnectScreen(graph, key.agentId) }
                     entry<JobsKey> { key -> JobsScreen(graph, key.agentId) }
                     entry<SessionKey> { key -> SessionScreen(graph, key.agentId, key.sessionId, key.draftId) }
                     entry<ShareKey> { key -> ShareScreen(graph, key.draftId) }

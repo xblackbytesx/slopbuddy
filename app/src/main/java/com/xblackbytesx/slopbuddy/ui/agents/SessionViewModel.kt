@@ -13,6 +13,7 @@ import com.xblackbytesx.slopbuddy.AppGraph
 import com.xblackbytesx.slopbuddy.agents.LiveTurn
 import com.xblackbytesx.slopbuddy.agents.Transcript
 import com.xblackbytesx.slopbuddy.agents.TranscriptItem
+import com.xblackbytesx.slopbuddy.agents.abilities
 import com.xblackbytesx.slopbuddy.agents.describe
 import com.xblackbytesx.slopbuddy.protocol.WireError
 import com.xblackbytesx.slopbuddy.protocol.agent.ApprovalChoice
@@ -142,6 +143,12 @@ class SessionViewModel(
                 loadedAt = SystemClock.elapsedRealtime()
                 // A run that ended while nobody watched is now in the transcript.
                 if (over) graph.hub.clearFinished(agentId, id)
+                // Work or a question from the agent's own app shows here too (decision 43).
+                try {
+                    graph.hub.adopt(agentId, id)
+                } catch (e: WireError) {
+                    // The transcript is here; the next refresh looks again.
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -152,7 +159,7 @@ class SessionViewModel(
 
     fun draftShown() { _draftText.value = null }
 
-    /** Adds picked photos, up to Hermes's ten per message; each is shrunk and stripped first. */
+    /** Adds picked photos, up to ten per message; each is shrunk and stripped first. */
     fun addPhotos(uris: List<Uri>) = attachments.add(uris)
 
     fun removePhoto(photo: Photo) = attachments.remove(photo)
@@ -160,11 +167,13 @@ class SessionViewModel(
     /**
      * Sends what is in the message box. While the agent works, text is added
      * to the running task (steer); photos wait for the next message. What
-     * can't be sent goes back into the box.
+     * can't be sent goes back into the box, and so does everything for an
+     * agent that can't be steered while it works (decision 43).
      */
     fun send(text: String) {
         val trimmed = text.trim()
         val running = live.value?.takeIf { it.isActive && it.runId != null }
+        if (running != null && graph.agents.find(agentId)?.abilities?.steer == false) return giveBack(trimmed)
         if (trimmed.isEmpty() && (running != null || attachments.photos.value.isEmpty())) return
         // Still being set up: the box offers no Send then, but a second tap can be on its way.
         if (running == null && (_ui.value.sending != null || live.value?.isActive == true)) return giveBack(trimmed)

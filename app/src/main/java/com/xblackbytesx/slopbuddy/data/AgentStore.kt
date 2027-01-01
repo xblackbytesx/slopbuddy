@@ -16,9 +16,18 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 
+/** Which server an agent lives on: declared when it is connected, never guessed (decision 43). Saved by name. */
+enum class AgentKind { HERMES, ODYSSEUS }
+
+/** A sign-in instead of a key (decision 43). [until]: when it runs out (ms since 1970). */
+@Serializable
+data class SignIn(val username: String, val until: Long)
+
 /**
- * One Hermes agent the person connected (decision 7). The key is stored
- * only sealed ([sealedKey], see SecretBox); everything else is plain.
+ * One agent the person connected (decisions 7 and 43). The key is stored
+ * only sealed ([sealedKey], see SecretBox); everything else is plain. With
+ * a [signIn] the sealed key is that sign-in's session, or empty when the
+ * agent came from a backup and has to be signed in to.
  */
 @Serializable
 data class Agent(
@@ -29,6 +38,9 @@ data class Agent(
     val sealedKey: String,
     val hue: Int,
     val createdAt: Long,
+    /** Agents saved before decision 43 have no kind: they are Hermes. */
+    val kind: AgentKind = AgentKind.HERMES,
+    val signIn: SignIn? = null,
 ) {
     override fun toString(): String = "Agent($id, $name, $baseUrl, profile=$profile)" // never the sealed key
 }
@@ -53,7 +65,10 @@ class AgentStore(dir: File, private val seal: (plain: String, aad: String) -> By
 
     fun find(id: String): Agent? = _agents.value?.firstOrNull { it.id == id }
 
-    suspend fun add(name: String, baseUrl: String, profile: String?, apiKey: String): Agent = mutex.withLock {
+    suspend fun add(
+        name: String, baseUrl: String, profile: String?, apiKey: String,
+        kind: AgentKind = AgentKind.HERMES, signIn: SignIn? = null,
+    ): Agent = mutex.withLock {
         val id = UUID.randomUUID().toString()
         val current = loaded()
         val agent = Agent(
@@ -64,6 +79,8 @@ class AgentStore(dir: File, private val seal: (plain: String, aad: String) -> By
             sealedKey = sealed(apiKey, id),
             hue = nextHue(current),
             createdAt = System.currentTimeMillis(),
+            kind = kind,
+            signIn = signIn,
         )
         write(current + agent)
         agent
@@ -72,12 +89,26 @@ class AgentStore(dir: File, private val seal: (plain: String, aad: String) -> By
     /**
      * Puts agents back from a backup (decision 39): each key is sealed again
      * under this phone's Keystore, bound to its agent id. Same id replaces;
-     * agents not in the backup stay.
+     * agents not in the backup stay. One that was signed in comes without its
+     * session (decision 43); the sign-in this phone already has is kept.
      */
     suspend fun restore(items: List<Pair<Agent, String>>) = mutex.withLock {
-        val sealed = items.map { (a, key) -> a.copy(sealedKey = sealed(key, a.id)) }
+        val current = loaded()
+        val sealed = items.map { (a, key) ->
+            val here = current.firstOrNull { it.id == a.id && it.baseUrl == a.baseUrl && it.signIn?.username == a.signIn?.username }
+            if (a.signIn == null) a.copy(sealedKey = sealed(key, a.id))
+            else a.copy(sealedKey = here?.sealedKey.orEmpty(), signIn = here?.signIn ?: a.signIn)
+        }
         val ids = sealed.map { it.id }.toSet()
-        write(loaded().filterNot { it.id in ids } + sealed)
+        write(current.filterNot { it.id in ids } + sealed)
+    }
+
+    /** A new sign-in, or a token instead of one: the same agent, connected another way (decision 43). */
+    suspend fun reconnect(id: String, key: String, signIn: SignIn?) = mutex.withLock {
+        val current = loaded()
+        if (current.none { it.id == id }) return@withLock
+        val fresh = sealed(key, id)
+        write(current.map { if (it.id == id) it.copy(sealedKey = fresh, signIn = signIn) else it })
     }
 
     suspend fun rename(id: String, name: String) = mutex.withLock {
