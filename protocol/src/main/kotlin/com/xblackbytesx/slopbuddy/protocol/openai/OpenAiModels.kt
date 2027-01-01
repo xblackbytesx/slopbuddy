@@ -3,7 +3,7 @@
 
 package com.xblackbytesx.slopbuddy.protocol.openai
 
-import com.xblackbytesx.slopbuddy.protocol.hermes.RunImage
+import com.xblackbytesx.slopbuddy.protocol.agent.RunImage
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable

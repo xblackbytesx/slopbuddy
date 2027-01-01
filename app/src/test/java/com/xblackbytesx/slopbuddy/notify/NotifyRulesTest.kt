@@ -8,8 +8,8 @@ import com.xblackbytesx.slopbuddy.agents.LiveTurn
 import com.xblackbytesx.slopbuddy.agents.Phase
 import com.xblackbytesx.slopbuddy.chats.Reply
 import com.xblackbytesx.slopbuddy.chats.ReplyPhase
-import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalChoice
-import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalRequest
+import com.xblackbytesx.slopbuddy.protocol.agent.ApprovalChoice
+import com.xblackbytesx.slopbuddy.protocol.agent.ApprovalRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test

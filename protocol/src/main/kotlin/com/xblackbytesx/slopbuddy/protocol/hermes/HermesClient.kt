@@ -4,6 +4,10 @@
 package com.xblackbytesx.slopbuddy.protocol.hermes
 
 import com.xblackbytesx.slopbuddy.protocol.Wire
+import com.xblackbytesx.slopbuddy.protocol.agent.ApprovalChoice
+import com.xblackbytesx.slopbuddy.protocol.agent.RunEvent
+import com.xblackbytesx.slopbuddy.protocol.agent.RunImage
+import com.xblackbytesx.slopbuddy.protocol.agent.RunModel
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -117,7 +121,7 @@ class HermesClient(private val endpoint: HermesEndpoint, private val http: OkHtt
     }
 
     /** The models the agent can use, per configured provider (decision 33). */
-    suspend fun modelOptions(): ModelOptions = get("/api/model/options", "include_unconfigured" to "false")
+    suspend fun modelOptions(): HermesModelOptions = get("/api/model/options", "include_unconfigured" to "false")
 
     /**
      * Saves [model] on the session on the server, so Hermes's own apps show

@@ -46,7 +46,7 @@ import com.xblackbytesx.slopbuddy.agents.Activity
 import com.xblackbytesx.slopbuddy.agents.describe
 import com.xblackbytesx.slopbuddy.data.Agent
 import com.xblackbytesx.slopbuddy.data.chat.ChatRow
-import com.xblackbytesx.slopbuddy.protocol.hermes.HermesSession
+import com.xblackbytesx.slopbuddy.protocol.agent.AgentSession
 import com.xblackbytesx.slopbuddy.share.Draft
 import com.xblackbytesx.slopbuddy.ui.AgentKey
 import com.xblackbytesx.slopbuddy.ui.ChatKey
@@ -75,7 +75,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** An agent's latest sessions, for "Send to…". */
-data class Recent(val sessions: List<HermesSession> = emptyList(), val loading: Boolean = true, val error: String? = null)
+data class Recent(val sessions: List<AgentSession> = emptyList(), val loading: Boolean = true, val error: String? = null)
 
 class ShareViewModel(private val graph: AppGraph, draftId: String) : ViewModel() {
     val draft: StateFlow<Draft?> = graph.drafts.draft(draftId)
@@ -97,8 +97,8 @@ class ShareViewModel(private val graph: AppGraph, draftId: String) : ViewModel()
                 _recent.update { it + (agent.id to Recent()) }
                 launch {
                     val result = runCatching {
-                        graph.hub.client(agent.id).sessions(limit = RECENT * 2).data
-                            .filterNot { it.isInternalChild || it.archived }
+                        graph.hub.client(agent.id).sessions(limit = RECENT * 2).sessions
+                            .filterNot { it.hidden }
                             .take(RECENT)
                     }
                     _recent.update {
@@ -171,7 +171,7 @@ fun ShareScreen(graph: AppGraph, draftId: String) {
                     items(r.sessions, key = { "s:${agent.id}:${it.id}" }) { s ->
                         TargetRow(
                             title = s.title?.takeIf { it.isNotBlank() } ?: s.preview?.takeIf { it.isNotBlank() } ?: "Untitled session",
-                            subtitle = relativeTime(s.lastActive ?: s.startedAt),
+                            subtitle = relativeTime(s.lastActive),
                             leading = null,
                             enabled = ready,
                             onClick = { nav.replaceWith(AgentKey(agent.id), SessionKey(agent.id, s.id, d.id)) },

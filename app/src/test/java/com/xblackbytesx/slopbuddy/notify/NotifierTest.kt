@@ -14,8 +14,8 @@ import com.xblackbytesx.slopbuddy.agents.LiveTurn
 import com.xblackbytesx.slopbuddy.agents.Phase
 import com.xblackbytesx.slopbuddy.agents.TurnPart
 import com.xblackbytesx.slopbuddy.data.chat.ChatDb
-import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalChoice
-import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalRequest
+import com.xblackbytesx.slopbuddy.protocol.agent.ApprovalChoice
+import com.xblackbytesx.slopbuddy.protocol.agent.ApprovalRequest
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope

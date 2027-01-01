@@ -5,6 +5,9 @@ package com.xblackbytesx.slopbuddy.protocol.hermes
 
 import com.xblackbytesx.slopbuddy.protocol.SseEvent
 import com.xblackbytesx.slopbuddy.protocol.Wire
+import com.xblackbytesx.slopbuddy.protocol.agent.ApprovalChoice
+import com.xblackbytesx.slopbuddy.protocol.agent.ApprovalRequest
+import com.xblackbytesx.slopbuddy.protocol.agent.RunEvent
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -34,7 +37,7 @@ object RunEvents {
             "run.completed" -> RunEvent.Completed(seq, obj.str("output"))
             "run.failed" -> RunEvent.Failed(seq, obj.str("error"))
             "run.cancelled", "run.interrupted" -> RunEvent.Cancelled(seq)
-            "run.queued", "run.started", "run.steered", "run.stopping" -> RunEvent.Status(seq, name)
+            "run.queued", "run.started", "run.steered", "run.stopping" -> RunEvent.Status(seq, stopping = name == "run.stopping")
             "replay.truncated" -> RunEvent.ReplayTruncated(seq)
             else -> RunEvent.Unknown(seq, name)
         }
@@ -42,7 +45,7 @@ object RunEvents {
 
     fun approvalOf(obj: JsonObject): ApprovalRequest {
         val choices = (obj["choices"] as? JsonArray).orEmpty()
-            .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.let(ApprovalChoice::fromWire) }
+            .mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.let(::approvalChoiceOf) }
             // Hermes always offers these two; never leave a person without a way out.
             .ifEmpty { listOf(ApprovalChoice.ONCE, ApprovalChoice.DENY) }
         return ApprovalRequest(

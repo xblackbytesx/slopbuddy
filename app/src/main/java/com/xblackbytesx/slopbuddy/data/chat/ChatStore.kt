@@ -5,7 +5,7 @@ package com.xblackbytesx.slopbuddy.data.chat
 
 import androidx.room.withTransaction
 import com.xblackbytesx.slopbuddy.protocol.openai.ChatMessage
-import com.xblackbytesx.slopbuddy.protocol.hermes.RunImage
+import com.xblackbytesx.slopbuddy.protocol.agent.RunImage
 import com.xblackbytesx.slopbuddy.share.Photo
 import java.io.File
 import java.util.UUID

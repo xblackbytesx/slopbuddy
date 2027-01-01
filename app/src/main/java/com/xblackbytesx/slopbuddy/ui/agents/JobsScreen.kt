@@ -55,8 +55,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xblackbytesx.slopbuddy.AppGraph
 import com.xblackbytesx.slopbuddy.agents.describe
-import com.xblackbytesx.slopbuddy.protocol.WireError
-import com.xblackbytesx.slopbuddy.protocol.hermes.HermesJob
+import com.xblackbytesx.slopbuddy.protocol.agent.AgentJob
 import com.xblackbytesx.slopbuddy.ui.common.TopBar
 import com.xblackbytesx.slopbuddy.ui.theme.Slop
 import com.xblackbytesx.slopbuddy.ui.theme.SlopShapes
@@ -70,11 +69,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class JobsUi(
-    val jobs: List<HermesJob> = emptyList(),
+    val jobs: List<AgentJob> = emptyList(),
     val loading: Boolean = true,
     val refreshing: Boolean = false,
     val error: String? = null,
-    /** The agent's server has no scheduler (501), or predates the jobs API (404). */
+    /** The agent's server has no scheduler. */
     val unavailable: Boolean = false,
     /** Jobs with an action on its way. */
     val busy: Set<String> = emptySet(),
@@ -85,7 +84,7 @@ fun jobsSummary(ui: JobsUi, now: Instant = Instant.now()): String? {
     if (ui.loading || ui.unavailable || (ui.error != null && ui.jobs.isEmpty())) return null
     val jobs = ui.jobs
     if (jobs.isEmpty()) return "Nothing scheduled yet"
-    val active = jobs.count { !it.isPaused && jobStatus(it) != JobStatus.DONE }
+    val active = jobs.count { !it.isPaused && it.state != AgentJob.State.DONE }
     val running = jobs.count { it.isRunning }
     val next = jobs.filter { !it.isPaused }.mapNotNull { parseJobTime(it.nextRunAt) }.minOrNull()
     return buildList {
@@ -107,27 +106,26 @@ class JobsViewModel(private val graph: AppGraph, private val agentId: String) : 
             if (refresh) _ui.update { it.copy(refreshing = true) }
             try {
                 val jobs = graph.hub.client(agentId).jobs()
-                _ui.update { it.copy(jobs = jobs, loading = false, refreshing = false, error = null, unavailable = false) }
+                _ui.update { it.copy(jobs = jobs ?: it.jobs, loading = false, refreshing = false, error = null, unavailable = jobs == null) }
             } catch (e: Exception) {
-                val missing = (e is WireError.Server && e.status == 501) || e is WireError.NotFound
                 // Keep the last good list; say what failed.
-                _ui.update { it.copy(loading = false, refreshing = false, unavailable = missing, error = if (missing) null else describe(e)) }
+                _ui.update { it.copy(loading = false, refreshing = false, unavailable = false, error = describe(e)) }
             }
         }
     }
 
-    fun pause(job: HermesJob) = act(job) { graph.hub.client(agentId).pauseJob(job.id) }
-    fun resume(job: HermesJob) = act(job) { graph.hub.client(agentId).resumeJob(job.id) }
+    fun pause(job: AgentJob) = act(job) { graph.hub.client(agentId).pauseJob(job.id) }
+    fun resume(job: AgentJob) = act(job) { graph.hub.client(agentId).resumeJob(job.id) }
 
     /** Runs the job now; its state updates once Hermes has picked it up. */
-    fun runNow(job: HermesJob) = act(job, recheck = true) { graph.hub.client(agentId).runJob(job.id) }
+    fun runNow(job: AgentJob) = act(job, recheck = true) { graph.hub.client(agentId).runJob(job.id) }
 
-    fun delete(job: HermesJob) = act(job) {
+    fun delete(job: AgentJob) = act(job) {
         graph.hub.client(agentId).deleteJob(job.id)
         null
     }
 
-    private fun act(job: HermesJob, recheck: Boolean = false, call: suspend () -> HermesJob?) {
+    private fun act(job: AgentJob, recheck: Boolean = false, call: suspend () -> AgentJob?) {
         if (job.id in _ui.value.busy) return
         _ui.update { it.copy(busy = it.busy + job.id, error = null) }
         viewModelScope.launch {
@@ -262,7 +260,7 @@ private fun EmptyNote(text: String) {
 
 @Composable
 private fun JobCard(
-    job: HermesJob,
+    job: AgentJob,
     busy: Boolean,
     modifier: Modifier,
     onPauseResume: () -> Unit,
@@ -270,9 +268,9 @@ private fun JobCard(
     onDelete: () -> Unit,
 ) {
     val p = Slop.palette
-    val status = jobStatus(job)
+    val status = job.state
     var open by rememberSaveable(job.id) { mutableStateOf(false) }
-    val dim = status == JobStatus.PAUSED || status == JobStatus.DONE
+    val dim = status == AgentJob.State.PAUSED || status == AgentJob.State.DONE
     Column(
         modifier
             .fillMaxWidth()
@@ -296,11 +294,11 @@ private fun JobCard(
             Spacer(Modifier.width(8.dp))
         }
         Spacer(Modifier.height(4.dp))
-        Text(scheduleWords(job.scheduleDisplay), style = MaterialTheme.typography.bodyMedium, color = p.ink)
+        Text(scheduleWords(job.schedule), style = MaterialTheme.typography.bodyMedium, color = p.ink)
         whenLine(job, status)?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = p.inkMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (status == JobStatus.FAILED && !job.lastError.isNullOrBlank()) {
+        if (status == AgentJob.State.FAILED && !job.lastError.isNullOrBlank()) {
             Text(
                 job.lastError!!,
                 style = MaterialTheme.typography.bodySmall,
@@ -321,7 +319,7 @@ private fun JobCard(
             Text(deliveryWords(job.deliverTargets), style = MaterialTheme.typography.bodySmall, color = p.inkFaint, modifier = Modifier.padding(end = 8.dp))
         }
         Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            val terminal = status == JobStatus.DONE
+            val terminal = status == AgentJob.State.DONE
             TextButton(onClick = onRun, enabled = !busy && !job.isRunning && !terminal) {
                 Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
@@ -343,20 +341,18 @@ private fun JobCard(
 }
 
 /** "Next in 6 h · last ran 2 h ago" and friends. */
-private fun whenLine(job: HermesJob, status: JobStatus, now: Instant = Instant.now()): String? {
+private fun whenLine(job: AgentJob, status: AgentJob.State, now: Instant = Instant.now()): String? {
     val next = parseJobTime(job.nextRunAt)
     val last = parseJobTime(job.lastRunAt)
     val parts = buildList {
         when (status) {
-            JobStatus.RUNNING -> add("Running now")
-            JobStatus.PAUSED -> add("Paused")
-            JobStatus.DONE -> add("Finished its runs")
+            AgentJob.State.RUNNING -> add("Running now")
+            AgentJob.State.PAUSED -> add("Paused")
+            AgentJob.State.DONE -> add("Finished its runs")
             else -> if (next != null) add("Next " + nextRunWords(next, now))
         }
         if (last != null) add("last ran " + agoWords(last, now))
-        val repeat = job.repeat
-        val times = repeat?.times
-        if (repeat != null && times != null && status != JobStatus.DONE) add("${repeat.completed} of $times runs")
+        if (job.runsTotal != null && status != AgentJob.State.DONE) add("${job.runsDone} of ${job.runsTotal} runs")
     }
     return parts.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 }
@@ -372,13 +368,13 @@ private fun agoWords(at: Instant, now: Instant): String {
 }
 
 @Composable
-private fun StatusPill(status: JobStatus) {
+private fun StatusPill(status: AgentJob.State) {
     val p = Slop.palette
     val (fg, bg) = when (status) {
-        JobStatus.RUNNING -> Slop.space.onAccent to Slop.space.accent
-        JobStatus.SCHEDULED -> Slop.space.accent to Slop.space.accentSoft
-        JobStatus.FAILED -> p.attention to p.attentionSoft
-        JobStatus.PAUSED, JobStatus.DONE -> p.inkMuted to p.surface
+        AgentJob.State.RUNNING -> Slop.space.onAccent to Slop.space.accent
+        AgentJob.State.SCHEDULED -> Slop.space.accent to Slop.space.accentSoft
+        AgentJob.State.FAILED -> p.attention to p.attentionSoft
+        AgentJob.State.PAUSED, AgentJob.State.DONE -> p.inkMuted to p.surface
     }
     Box(
         Modifier

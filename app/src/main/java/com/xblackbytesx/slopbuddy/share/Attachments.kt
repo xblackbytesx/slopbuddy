@@ -4,7 +4,7 @@
 package com.xblackbytesx.slopbuddy.share
 
 import android.net.Uri
-import com.xblackbytesx.slopbuddy.protocol.hermes.RunImage
+import com.xblackbytesx.slopbuddy.protocol.agent.RunImage
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope

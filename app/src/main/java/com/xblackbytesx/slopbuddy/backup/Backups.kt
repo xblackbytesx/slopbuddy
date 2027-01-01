@@ -14,7 +14,7 @@ import com.xblackbytesx.slopbuddy.data.chat.ChatRow
 import com.xblackbytesx.slopbuddy.data.chat.ChatStore
 import com.xblackbytesx.slopbuddy.data.chat.MessageRow
 import com.xblackbytesx.slopbuddy.data.chat.PhotoRow
-import com.xblackbytesx.slopbuddy.protocol.hermes.RunModel
+import com.xblackbytesx.slopbuddy.protocol.agent.RunModel
 import com.xblackbytesx.slopbuddy.ui.theme.ThemeMode
 import java.io.ByteArrayOutputStream
 import java.io.File

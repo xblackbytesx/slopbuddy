@@ -3,7 +3,7 @@
 
 package com.xblackbytesx.slopbuddy.ui.agents
 
-import com.xblackbytesx.slopbuddy.protocol.hermes.HermesJob
+import com.xblackbytesx.slopbuddy.protocol.agent.AgentJob
 import java.time.DayOfWeek
 import java.time.Duration
 import java.time.Instant
@@ -17,19 +17,17 @@ import java.time.format.TextStyle
 import java.util.Locale
 
 /** How a scheduled job is doing, in one word (decision 34). */
-enum class JobStatus(val label: String) { RUNNING("Running"), SCHEDULED("Scheduled"), PAUSED("Paused"), FAILED("Failed"), DONE("Done") }
-
-fun jobStatus(job: HermesJob): JobStatus = when {
-    job.isRunning -> JobStatus.RUNNING
-    job.state == "error" -> JobStatus.FAILED
-    job.state == "completed" -> JobStatus.DONE
-    job.isPaused -> JobStatus.PAUSED
-    job.lastStatus == "error" -> JobStatus.FAILED
-    else -> JobStatus.SCHEDULED
-}
+val AgentJob.State.label: String
+    get() = when (this) {
+        AgentJob.State.RUNNING -> "Running"
+        AgentJob.State.SCHEDULED -> "Scheduled"
+        AgentJob.State.PAUSED -> "Paused"
+        AgentJob.State.FAILED -> "Failed"
+        AgentJob.State.DONE -> "Done"
+    }
 
 /** The job's name, or the first line of what it is asked to do. */
-fun jobTitle(job: HermesJob): String =
+fun jobTitle(job: AgentJob): String =
     job.name?.takeIf { it.isNotBlank() }
         ?: job.prompt?.lineSequence()?.map { it.trim() }?.firstOrNull { it.isNotEmpty() }?.take(80)
         ?: "Scheduled job"

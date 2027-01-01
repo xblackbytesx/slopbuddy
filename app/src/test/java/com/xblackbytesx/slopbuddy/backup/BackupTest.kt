@@ -13,7 +13,7 @@ import com.xblackbytesx.slopbuddy.data.SessionModels
 import com.xblackbytesx.slopbuddy.data.chat.ChatDb
 import com.xblackbytesx.slopbuddy.data.chat.ChatStore
 import com.xblackbytesx.slopbuddy.data.chat.MessageRow
-import com.xblackbytesx.slopbuddy.protocol.hermes.RunModel
+import com.xblackbytesx.slopbuddy.protocol.agent.RunModel
 import com.xblackbytesx.slopbuddy.security.SecretCodec
 import com.xblackbytesx.slopbuddy.security.SecretUnavailable
 import com.xblackbytesx.slopbuddy.share.Photo

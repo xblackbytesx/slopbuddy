@@ -17,7 +17,7 @@ import com.xblackbytesx.slopbuddy.agents.Phase
 import com.xblackbytesx.slopbuddy.agents.TurnPart
 import com.xblackbytesx.slopbuddy.chats.Reply
 import com.xblackbytesx.slopbuddy.chats.ReplyPhase
-import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalChoice
+import com.xblackbytesx.slopbuddy.protocol.agent.ApprovalChoice
 
 /**
  * Builds and posts SlopBuddy's notifications (decisions 28, 29). Every
@@ -155,7 +155,7 @@ class Notifier(private val context: Context) {
             .putExtra(ApprovalReceiver.AGENT, run.agentId)
             .putExtra(ApprovalReceiver.SESSION, run.sessionId)
             .putExtra(ApprovalReceiver.REQUEST, requestId)
-            .putExtra(ApprovalReceiver.CHOICE, choice.wire)
+            .putExtra(ApprovalReceiver.CHOICE, choice.name)
         val pending = PendingIntent.getBroadcast(
             context,
             notificationId * 4 + choice.ordinal,

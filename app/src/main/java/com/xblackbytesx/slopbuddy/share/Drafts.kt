@@ -7,7 +7,7 @@ import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.runtime.Immutable
-import com.xblackbytesx.slopbuddy.protocol.hermes.RunImage
+import com.xblackbytesx.slopbuddy.protocol.agent.RunImage
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope

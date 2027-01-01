@@ -41,8 +41,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.xblackbytesx.slopbuddy.protocol.hermes.ModelOptions
-import com.xblackbytesx.slopbuddy.protocol.hermes.RunModel
+import com.xblackbytesx.slopbuddy.protocol.agent.ModelOptions
+import com.xblackbytesx.slopbuddy.protocol.agent.RunModel
 import com.xblackbytesx.slopbuddy.ui.theme.Slop
 import com.xblackbytesx.slopbuddy.ui.theme.SlopShapes
 

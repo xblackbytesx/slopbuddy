@@ -3,15 +3,15 @@
 
 package com.xblackbytesx.slopbuddy.ui
 
+import com.xblackbytesx.slopbuddy.protocol.agent.AgentJob
+import com.xblackbytesx.slopbuddy.protocol.agent.ModelOptions
+import com.xblackbytesx.slopbuddy.protocol.agent.ProviderModels
+import com.xblackbytesx.slopbuddy.protocol.agent.RunModel
 import com.xblackbytesx.slopbuddy.protocol.hermes.HermesJob
-import com.xblackbytesx.slopbuddy.protocol.hermes.ModelOptions
-import com.xblackbytesx.slopbuddy.protocol.hermes.ProviderModels
-import com.xblackbytesx.slopbuddy.protocol.hermes.RunModel
-import com.xblackbytesx.slopbuddy.ui.agents.JobStatus
+import com.xblackbytesx.slopbuddy.protocol.hermes.toAgent
 import com.xblackbytesx.slopbuddy.ui.agents.JobsUi
 import com.xblackbytesx.slopbuddy.ui.agents.PickRow
 import com.xblackbytesx.slopbuddy.ui.agents.deliveryWords
-import com.xblackbytesx.slopbuddy.ui.agents.jobStatus
 import com.xblackbytesx.slopbuddy.ui.agents.jobTitle
 import com.xblackbytesx.slopbuddy.ui.agents.jobsSummary
 import com.xblackbytesx.slopbuddy.ui.agents.nextRunWords
@@ -64,16 +64,16 @@ class JobWordsTest {
     }
 
     @Test fun `status puts running and failure first`() {
-        assertEquals(JobStatus.RUNNING, jobStatus(HermesJob("a", liveExecution = buildJsonObject { put("status", JsonPrimitive("running")) })))
-        assertEquals(JobStatus.FAILED, jobStatus(HermesJob("a", lastStatus = "error")))
-        assertEquals(JobStatus.PAUSED, jobStatus(HermesJob("a", enabled = false, state = "paused")))
-        assertEquals(JobStatus.DONE, jobStatus(HermesJob("a", state = "completed")))
-        assertEquals(JobStatus.SCHEDULED, jobStatus(HermesJob("a", state = "scheduled", lastStatus = "ok")))
+        assertEquals(AgentJob.State.RUNNING, HermesJob("a", liveExecution = buildJsonObject { put("status", JsonPrimitive("running")) }).toAgent().state)
+        assertEquals(AgentJob.State.FAILED, HermesJob("a", lastStatus = "error").toAgent().state)
+        assertEquals(AgentJob.State.PAUSED, HermesJob("a", enabled = false, state = "paused").toAgent().state)
+        assertEquals(AgentJob.State.DONE, HermesJob("a", state = "completed").toAgent().state)
+        assertEquals(AgentJob.State.SCHEDULED, HermesJob("a", state = "scheduled", lastStatus = "ok").toAgent().state)
     }
 
     @Test fun `a job without a name takes its prompt's first line`() {
-        assertEquals("Check the backups", jobTitle(HermesJob("a", name = " ", prompt = "\n  Check the backups\nthen report")))
-        assertEquals("Scheduled job", jobTitle(HermesJob("a")))
+        assertEquals("Check the backups", jobTitle(HermesJob("a", name = " ", prompt = "\n  Check the backups\nthen report").toAgent()))
+        assertEquals("Scheduled job", jobTitle(HermesJob("a").toAgent()))
     }
 
     @Test fun `delivery says plainly when results stay on the server`() {
@@ -85,9 +85,9 @@ class JobWordsTest {
     @Test fun `the agent page summary`() {
         val now = Instant.parse("2026-12-11T10:00:00Z")
         val jobs = listOf(
-            HermesJob("a", nextRunAt = "2026-12-11T16:00:00+00:00"),
-            HermesJob("b", nextRunAt = "2026-12-11T12:30:00+00:00"),
-            HermesJob("c", enabled = false, state = "paused", nextRunAt = "2026-12-11T10:30:00+00:00"),
+            HermesJob("a", nextRunAt = "2026-12-11T16:00:00+00:00").toAgent(),
+            HermesJob("b", nextRunAt = "2026-12-11T12:30:00+00:00").toAgent(),
+            HermesJob("c", enabled = false, state = "paused", nextRunAt = "2026-12-11T10:30:00+00:00").toAgent(),
         )
         assertEquals("2 of 3 active · next in 2 h", jobsSummary(JobsUi(jobs, loading = false), now))
         assertEquals("Nothing scheduled yet", jobsSummary(JobsUi(loading = false), now))

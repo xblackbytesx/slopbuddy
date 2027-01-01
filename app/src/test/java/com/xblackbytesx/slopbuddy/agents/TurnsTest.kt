@@ -4,10 +4,12 @@
 package com.xblackbytesx.slopbuddy.agents
 
 import com.xblackbytesx.slopbuddy.protocol.Wire
-import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalChoice
-import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalRequest
+import com.xblackbytesx.slopbuddy.protocol.agent.AgentMessage
+import com.xblackbytesx.slopbuddy.protocol.agent.ApprovalChoice
+import com.xblackbytesx.slopbuddy.protocol.agent.ApprovalRequest
 import com.xblackbytesx.slopbuddy.protocol.hermes.HermesMessage
-import com.xblackbytesx.slopbuddy.protocol.hermes.RunEvent
+import com.xblackbytesx.slopbuddy.protocol.hermes.toAgent
+import com.xblackbytesx.slopbuddy.protocol.agent.RunEvent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -16,7 +18,7 @@ import org.junit.Test
 
 class TurnsTest {
 
-    private fun messages(json: String): List<HermesMessage> = Wire.json.decodeFromString(json)
+    private fun messages(json: String): List<AgentMessage> = Wire.json.decodeFromString<List<HermesMessage>>(json).map { it.toAgent() }
 
     @Test fun `a saved turn folds tool calls into one steps group with results`() {
         val items = Transcript.build(messages("""[
@@ -117,7 +119,7 @@ class TurnsTest {
     @Test fun `failure and stop end the turn`() {
         assertEquals(Phase.FAILED, live().feed(RunEvent.Failed(1, "boom")).phase)
         assertEquals("boom", live().feed(RunEvent.Failed(1, "boom")).error)
-        assertEquals(Phase.STOPPED, live().feed(RunEvent.Status(1, "run.stopping"), RunEvent.Cancelled(2)).phase)
+        assertEquals(Phase.STOPPED, live().feed(RunEvent.Status(1, stopping = true), RunEvent.Cancelled(2)).phase)
     }
 
     @Test fun `truncated replay is remembered`() {

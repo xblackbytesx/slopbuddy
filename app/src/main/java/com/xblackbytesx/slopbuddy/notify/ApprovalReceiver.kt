@@ -10,7 +10,7 @@ import com.xblackbytesx.slopbuddy.AppGraph
 import com.xblackbytesx.slopbuddy.agents.LiveRun
 import com.xblackbytesx.slopbuddy.agents.Phase
 import com.xblackbytesx.slopbuddy.graph
-import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalChoice
+import com.xblackbytesx.slopbuddy.protocol.agent.ApprovalChoice
 import java.io.IOException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -27,7 +27,7 @@ class ApprovalReceiver : BroadcastReceiver() {
         val agentId = intent.getStringExtra(AGENT) ?: return
         val sessionId = intent.getStringExtra(SESSION) ?: return
         val requestId = intent.getStringExtra(REQUEST) ?: return
-        val choice = intent.getStringExtra(CHOICE)?.let(ApprovalChoice::fromWire) ?: return
+        val choice = intent.getStringExtra(CHOICE)?.let { name -> ApprovalChoice.entries.firstOrNull { it.name.equals(name, ignoreCase = true) } } ?: return
         // Only the two answers a notification offers; never "always" or "for this session".
         if (choice != ApprovalChoice.ONCE && choice != ApprovalChoice.DENY) return
 

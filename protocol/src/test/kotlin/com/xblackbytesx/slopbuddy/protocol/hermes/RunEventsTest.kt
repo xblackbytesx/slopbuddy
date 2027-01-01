@@ -4,6 +4,8 @@
 package com.xblackbytesx.slopbuddy.protocol.hermes
 
 import com.xblackbytesx.slopbuddy.protocol.SseEvent
+import com.xblackbytesx.slopbuddy.protocol.agent.ApprovalChoice
+import com.xblackbytesx.slopbuddy.protocol.agent.RunEvent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test

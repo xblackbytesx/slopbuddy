@@ -15,10 +15,10 @@ import com.xblackbytesx.slopbuddy.agents.Transcript
 import com.xblackbytesx.slopbuddy.agents.TranscriptItem
 import com.xblackbytesx.slopbuddy.agents.describe
 import com.xblackbytesx.slopbuddy.protocol.WireError
-import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalChoice
-import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalRequest
-import com.xblackbytesx.slopbuddy.protocol.hermes.ModelOptions
-import com.xblackbytesx.slopbuddy.protocol.hermes.RunModel
+import com.xblackbytesx.slopbuddy.protocol.agent.ApprovalChoice
+import com.xblackbytesx.slopbuddy.protocol.agent.ApprovalRequest
+import com.xblackbytesx.slopbuddy.protocol.agent.ModelOptions
+import com.xblackbytesx.slopbuddy.protocol.agent.RunModel
 import com.xblackbytesx.slopbuddy.share.Attachments
 import com.xblackbytesx.slopbuddy.share.Photo
 import kotlinx.coroutines.CancellationException
@@ -135,7 +135,7 @@ class SessionViewModel(
                             null // The transcript matters more than its name.
                         }
                     }
-                    client.messages(id).data to title.await()
+                    client.messages(id) to title.await()
                 }
                 // Swap the finished live turn for the saved one in the same frame.
                 _ui.update { it.copy(items = Transcript.build(messages), title = title ?: it.title, loading = false, error = null) }

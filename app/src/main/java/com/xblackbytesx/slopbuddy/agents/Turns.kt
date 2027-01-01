@@ -4,9 +4,9 @@
 package com.xblackbytesx.slopbuddy.agents
 
 import androidx.compose.runtime.Immutable
-import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalRequest
-import com.xblackbytesx.slopbuddy.protocol.hermes.HermesMessage
-import com.xblackbytesx.slopbuddy.protocol.hermes.RunEvent
+import com.xblackbytesx.slopbuddy.protocol.agent.AgentMessage
+import com.xblackbytesx.slopbuddy.protocol.agent.ApprovalRequest
+import com.xblackbytesx.slopbuddy.protocol.agent.RunEvent
 
 /**
  * What an agent session looks like on screen (decision 14): your turns, and
@@ -48,7 +48,7 @@ sealed interface TranscriptItem {
 
 object Transcript {
     /** Saved messages (oldest first) to screen items. */
-    fun build(messages: List<HermesMessage>): List<TranscriptItem> {
+    fun build(messages: List<AgentMessage>): List<TranscriptItem> {
         val items = mutableListOf<TranscriptItem>()
         var parts: MutableList<TurnPart>? = null
         var turnKey = ""
@@ -62,21 +62,19 @@ object Transcript {
             parts ?: mutableListOf<TurnPart>().also { parts = it; turnKey = "a:$mid" }
 
         messages.forEachIndexed { index, m ->
-            // Hermes numbers its messages; the place in the list stands in where it doesn't, so keys never collide.
-            val mid = m.savedId ?: "#$index"
+            // Servers number their messages; the place in the list stands in where one doesn't, so keys never collide.
+            val mid = m.id ?: "#$index"
             when (m.role) {
-                "user" -> {
+                AgentMessage.Role.USER -> {
                     flush()
-                    val photos = m.photoCount
-                    val text = if (photos > 0) m.photoText else m.text
-                    if (text.isNotBlank() || photos > 0) items += TranscriptItem.You("u:$mid", text, photos)
+                    if (m.text.isNotBlank() || m.photos > 0) items += TranscriptItem.You("u:$mid", m.text, m.photos)
                 }
-                "assistant" -> {
+                AgentMessage.Role.AGENT -> {
                     val p = agentParts(mid)
-                    val thinking = (m.reasoning ?: m.reasoningContent)?.takeIf { it.isNotBlank() }
+                    val thinking = m.thinking?.takeIf { it.isNotBlank() }
                     if (thinking != null) p += TurnPart.Thinking("t:$mid", thinking)
                     if (m.text.isNotBlank()) p += TurnPart.Prose("p:$mid", m.text)
-                    val calls = m.requestedToolCalls
+                    val calls = m.toolCalls
                     if (calls.isNotEmpty()) {
                         val newSteps = calls.mapIndexed { i, (id, name) ->
                             Step(key = id ?: "s:$mid:$i", tool = name, detail = null, result = null, state = Step.State.DONE)
@@ -84,7 +82,7 @@ object Transcript {
                         p.appendSteps("g:$mid", newSteps)
                     }
                 }
-                "tool" -> {
+                AgentMessage.Role.TOOL -> {
                     val p = agentParts(mid)
                     val result = m.text.take(RESULT_PREVIEW).ifBlank { null }
                     val group = p.lastOrNull() as? TurnPart.Steps
@@ -96,7 +94,7 @@ object Transcript {
                         p.appendSteps("g:$mid", listOf(Step("s:$mid", m.toolName ?: "tool", null, result, Step.State.DONE)))
                     }
                 }
-                else -> Unit // system prompts and unknown roles are not shown.
+                AgentMessage.Role.OTHER -> Unit // system prompts and unknown roles are not shown.
             }
         }
         flush()
@@ -179,10 +177,7 @@ object LiveTurnReducer {
                 } else {
                     t
                 }
-            is RunEvent.Status -> when (event.name) {
-                "run.stopping" -> t.copy(phase = Phase.STOPPING)
-                else -> t.copy(phase = t.working())
-            }
+            is RunEvent.Status -> t.copy(phase = if (event.stopping) Phase.STOPPING else t.working())
             is RunEvent.Completed -> {
                 val hasProse = t.parts.any { it is TurnPart.Prose && it.text.isNotBlank() }
                 val parts = if (!hasProse && !event.output.isNullOrBlank()) t.parts + TurnPart.Prose(key, event.output!!) else t.parts

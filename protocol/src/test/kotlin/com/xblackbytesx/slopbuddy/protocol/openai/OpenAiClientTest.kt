@@ -130,7 +130,7 @@ class OpenAiClientTest {
 
     /** Decision 38: photos become image parts; a message without stays a plain string. */
     @Test fun `photos go as image parts and plain messages stay strings`() {
-        val photo = com.xblackbytesx.slopbuddy.protocol.hermes.RunImage("image/png", byteArrayOf(1, 2, 3))
+        val photo = com.xblackbytesx.slopbuddy.protocol.agent.RunImage("image/png", byteArrayOf(1, 2, 3))
         val body = Wire.json.encodeToString(
             ChatRequest.serializer(),
             ChatRequest(

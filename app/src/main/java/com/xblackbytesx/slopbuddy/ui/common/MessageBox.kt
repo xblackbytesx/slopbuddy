@@ -46,7 +46,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
-import com.xblackbytesx.slopbuddy.protocol.hermes.RunImage
+import com.xblackbytesx.slopbuddy.protocol.agent.RunImage
 import com.xblackbytesx.slopbuddy.ui.theme.Slop
 
 /** What the message box's one button does right now. [STEER] adds to the agent's running task. */

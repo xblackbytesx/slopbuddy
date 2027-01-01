@@ -137,51 +137,6 @@ object RunState {
     val TERMINAL = setOf("completed", "failed", "cancelled", "interrupted")
 }
 
-/** Choices Hermes accepts on POST /v1/runs/{id}/approval. */
-enum class ApprovalChoice(val wire: String) {
-    ONCE("once"), SESSION("session"), ALWAYS("always"), DENY("deny");
-
-    companion object {
-        fun fromWire(value: String): ApprovalChoice? = entries.firstOrNull { it.wire == value }
-    }
-}
-
-/** One event from GET /v1/runs/{id}/events, with its replay position. */
-sealed interface RunEvent {
-    val seq: Long?
-
-    data class Delta(override val seq: Long?, val text: String) : RunEvent
-    /** Commentary between tool calls; [alreadyStreamed] means the deltas already carried it. */
-    data class Interim(override val seq: Long?, val text: String, val alreadyStreamed: Boolean) : RunEvent
-    data class Reasoning(override val seq: Long?, val text: String) : RunEvent
-    data class ToolStarted(override val seq: Long?, val tool: String, val preview: String?, val callId: String?) : RunEvent
-    data class ToolCompleted(
-        override val seq: Long?,
-        val tool: String,
-        val durationSeconds: Double?,
-        val failed: Boolean,
-        val preview: String?,
-        val callId: String?,
-    ) : RunEvent
-    data class ApprovalRequested(override val seq: Long?, val request: ApprovalRequest) : RunEvent
-    data class ApprovalResolved(override val seq: Long?, val requestId: String?) : RunEvent
-    data class Status(override val seq: Long?, val name: String) : RunEvent
-    data class Completed(override val seq: Long?, val output: String?) : RunEvent
-    data class Failed(override val seq: Long?, val error: String?) : RunEvent
-    data class Cancelled(override val seq: Long?) : RunEvent
-    /** The server dropped old events; the transcript must be reloaded afterwards. */
-    data class ReplayTruncated(override val seq: Long?) : RunEvent
-    data class Unknown(override val seq: Long?, val name: String) : RunEvent
-}
-
-/** An approval prompt. [command] arrives already redacted by Hermes. */
-data class ApprovalRequest(
-    val requestId: String?,
-    val command: String?,
-    val description: String?,
-    val choices: List<ApprovalChoice>,
-)
-
 internal fun contentText(content: JsonElement?): String = when (content) {
     null -> ""
     is JsonPrimitive -> content.contentOrNull.orEmpty()
@@ -219,14 +174,14 @@ internal fun JsonObject.long(key: String): Long? = (this[key] as? JsonPrimitive)
  * per provider it can use. [model] and [provider] are the agent's default.
  */
 @Serializable
-data class ModelOptions(
-    val providers: List<ProviderModels> = emptyList(),
+data class HermesModelOptions(
+    val providers: List<HermesProviderModels> = emptyList(),
     val model: String? = null,
     val provider: String? = null,
 )
 
 @Serializable
-data class ProviderModels(
+data class HermesProviderModels(
     val slug: String,
     val name: String? = null,
     @SerialName("is_current") val isCurrent: Boolean = false,
@@ -234,29 +189,6 @@ data class ProviderModels(
     @SerialName("is_user_defined") val isUserDefined: Boolean = false,
     val models: List<String> = emptyList(),
 )
-
-/** A model for one session's runs: sent as `model` and `provider` with every run. */
-@Serializable
-data class RunModel(val model: String, val provider: String? = null)
-
-/**
- * A photo sent with a run (decision 37): already shrunk and stripped of
- * metadata by the app, as one of the types Hermes accepts.
- */
-class RunImage(val mime: String, val bytes: ByteArray) {
-    init { require(mime in TYPES) { "Hermes takes PNG, JPEG, GIF or WebP" } }
-
-    /** As an `image_url` part carries it; also used for OpenAI-compatible chats (decision 38). */
-    fun dataUrl(): String = "data:$mime;base64," + java.util.Base64.getEncoder().encodeToString(bytes)
-
-    override fun toString() = "RunImage($mime, ${bytes.size} bytes)"
-
-    companion object {
-        val TYPES = setOf("image/png", "image/jpeg", "image/gif", "image/webp")
-        /** Hermes refuses more in one message. */
-        const val MAX_PER_MESSAGE = 10
-    }
-}
 
 /** A scheduled job (decision 34), as GET /api/jobs gives it. Times are ISO-8601 strings. */
 @Serializable

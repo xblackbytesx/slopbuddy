@@ -65,7 +65,7 @@ import com.xblackbytesx.slopbuddy.agents.LiveTurn
 import com.xblackbytesx.slopbuddy.agents.Phase
 import com.xblackbytesx.slopbuddy.agents.describe
 import com.xblackbytesx.slopbuddy.data.Agent
-import com.xblackbytesx.slopbuddy.protocol.hermes.HermesSession
+import com.xblackbytesx.slopbuddy.protocol.agent.AgentSession
 import com.xblackbytesx.slopbuddy.ui.JobsKey
 import com.xblackbytesx.slopbuddy.ui.LocalNav
 import com.xblackbytesx.slopbuddy.ui.SessionKey
@@ -85,7 +85,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class SessionsUi(
-    val sessions: List<HermesSession> = emptyList(),
+    val sessions: List<AgentSession> = emptyList(),
     val loading: Boolean = true,
     val refreshing: Boolean = false,
     val hasMore: Boolean = false,
@@ -119,8 +119,8 @@ class AgentViewModel(private val graph: AppGraph, val agentId: String) : ViewMod
             if (refresh && !quiet) _ui.update { it.copy(refreshing = true) }
             try {
                 val page = graph.hub.client(agentId).sessions(limit = PAGE)
-                fetched = page.data.count { !it.pinned }
-                _ui.value = SessionsUi(sessions = page.data.visible(), loading = false, hasMore = page.hasMore)
+                fetched = page.sessions.count { !it.pinned }
+                _ui.value = SessionsUi(sessions = page.sessions.visible(), loading = false, hasMore = page.hasMore)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -137,10 +137,10 @@ class AgentViewModel(private val graph: AppGraph, val agentId: String) : ViewMod
                 // A page can hold only hidden sessions: go on until something shows or the list ends.
                 do {
                     val page = graph.hub.client(agentId).sessions(limit = PAGE, offset = fetched)
-                    fetched += page.data.count { !it.pinned }
+                    fetched += page.sessions.count { !it.pinned }
                     val before = _ui.value.sessions
-                    val now = (before + page.data.visible()).distinctBy { it.id }
-                    _ui.update { it.copy(sessions = now, hasMore = page.hasMore && page.data.any { s -> !s.pinned }) }
+                    val now = (before + page.sessions.visible()).distinctBy { it.id }
+                    _ui.update { it.copy(sessions = now, hasMore = page.hasMore && page.sessions.any { s -> !s.pinned }) }
                 } while (_ui.value.hasMore && now.size == before.size)
             } catch (e: CancellationException) {
                 throw e
@@ -155,7 +155,7 @@ class AgentViewModel(private val graph: AppGraph, val agentId: String) : ViewMod
     fun archive(id: String) = edit(id, remove = true) { graph.hub.client(agentId).updateSession(id, archived = true) }
     fun delete(id: String) = edit(id, remove = true) { graph.hub.client(agentId).deleteSession(id); null }
 
-    private fun edit(id: String, remove: Boolean = false, call: suspend () -> HermesSession?) {
+    private fun edit(id: String, remove: Boolean = false, call: suspend () -> AgentSession?) {
         viewModelScope.launch {
             try {
                 val updated = call()
@@ -170,7 +170,7 @@ class AgentViewModel(private val graph: AppGraph, val agentId: String) : ViewMod
         }
     }
 
-    private fun List<HermesSession>.visible() = filterNot { it.isInternalChild || it.archived }
+    private fun List<AgentSession>.visible() = filterNot { it.hidden }
 
     private companion object {
         const val PAGE = 50
@@ -272,7 +272,7 @@ private fun AgentHeader(agent: Agent, activity: Activity) {
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun SessionRow(
-    session: HermesSession,
+    session: AgentSession,
     live: LiveTurn?,
     modifier: Modifier,
     onOpen: () -> Unit,
@@ -305,8 +305,8 @@ private fun SessionRow(
                 Text(title, style = MaterialTheme.typography.titleSmall, color = p.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(2.dp))
                 val sub = buildList {
-                    add(relativeTime(session.lastActive ?: session.startedAt))
-                    session.source?.takeIf { it != "api_server" && it.isNotBlank() }?.let { add("via $it") }
+                    add(relativeTime(session.lastActive))
+                    session.via?.let { add("via $it") }
                 }.filter { it.isNotBlank() }.joinToString(" · ")
                 Text(sub, style = MaterialTheme.typography.bodySmall, color = p.inkFaint, maxLines = 1)
             }

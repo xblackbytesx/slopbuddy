@@ -5,6 +5,10 @@ package com.xblackbytesx.slopbuddy.protocol.hermes
 
 import com.xblackbytesx.slopbuddy.protocol.Wire
 import com.xblackbytesx.slopbuddy.protocol.WireError
+import com.xblackbytesx.slopbuddy.protocol.agent.ApprovalChoice
+import com.xblackbytesx.slopbuddy.protocol.agent.RunEvent
+import com.xblackbytesx.slopbuddy.protocol.agent.RunImage
+import com.xblackbytesx.slopbuddy.protocol.agent.RunModel
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json

@@ -3,7 +3,7 @@
 
 package com.xblackbytesx.slopbuddy.data
 
-import com.xblackbytesx.slopbuddy.protocol.hermes.RunModel
+import com.xblackbytesx.slopbuddy.protocol.agent.RunModel
 import java.io.File
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock

@@ -65,8 +65,8 @@ import com.xblackbytesx.slopbuddy.agents.Phase
 import com.xblackbytesx.slopbuddy.agents.TranscriptItem
 import com.xblackbytesx.slopbuddy.data.Agent
 import com.xblackbytesx.slopbuddy.notify.NotifyRules
-import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalChoice
-import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalRequest
+import com.xblackbytesx.slopbuddy.protocol.agent.ApprovalChoice
+import com.xblackbytesx.slopbuddy.protocol.agent.ApprovalRequest
 import com.xblackbytesx.slopbuddy.ui.common.BoxAction
 import com.xblackbytesx.slopbuddy.ui.common.BoxLook
 import com.xblackbytesx.slopbuddy.ui.common.FillOnce

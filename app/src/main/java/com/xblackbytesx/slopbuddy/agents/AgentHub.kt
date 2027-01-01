@@ -10,14 +10,16 @@ import com.xblackbytesx.slopbuddy.data.AgentStore
 import com.xblackbytesx.slopbuddy.data.JsonFile
 import com.xblackbytesx.slopbuddy.data.SessionModels
 import com.xblackbytesx.slopbuddy.protocol.WireError
-import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalChoice
-import com.xblackbytesx.slopbuddy.protocol.hermes.ApprovalRequest
+import com.xblackbytesx.slopbuddy.protocol.agent.AgentClient
+import com.xblackbytesx.slopbuddy.protocol.agent.ApprovalChoice
+import com.xblackbytesx.slopbuddy.protocol.agent.ApprovalRequest
+import com.xblackbytesx.slopbuddy.protocol.agent.RunEvent
+import com.xblackbytesx.slopbuddy.protocol.agent.RunImage
+import com.xblackbytesx.slopbuddy.protocol.agent.RunModel
+import com.xblackbytesx.slopbuddy.protocol.agent.RunRef
+import com.xblackbytesx.slopbuddy.protocol.hermes.HermesAgent
 import com.xblackbytesx.slopbuddy.protocol.hermes.HermesClient
 import com.xblackbytesx.slopbuddy.protocol.hermes.HermesEndpoint
-import com.xblackbytesx.slopbuddy.protocol.hermes.RunEvent
-import com.xblackbytesx.slopbuddy.protocol.hermes.RunImage
-import com.xblackbytesx.slopbuddy.protocol.hermes.RunModel
-import com.xblackbytesx.slopbuddy.protocol.hermes.RunStatus
 import com.xblackbytesx.slopbuddy.security.SecretUnavailable
 import com.xblackbytesx.slopbuddy.share.Photo
 import java.io.File
@@ -83,7 +85,7 @@ class AgentHub(
     val sessionModels: SessionModels = SessionModels(dir),
 ) {
     /** A client and the agent it was made for: one made for an older key or address is never used again. */
-    private class Connected(val agent: Agent, val client: HermesClient)
+    private class Connected(val agent: Agent, val client: AgentClient)
 
     private val clients = ConcurrentHashMap<String, Connected>()
     private val runs = MutableStateFlow<Map<String, MutableStateFlow<LiveTurn>>>(emptyMap())
@@ -96,14 +98,14 @@ class AgentHub(
     val runFinished: SharedFlow<RunFinished> = finished.asSharedFlow()
 
     /** Opens the key off the main thread: the phone's security chip takes its time. */
-    suspend fun client(agentId: String): HermesClient {
+    suspend fun client(agentId: String): AgentClient {
         val agent = store.find(agentId) ?: run {
             clients.remove(agentId)
             throw AgentGone()
         }
         clients[agentId]?.let { if (it.agent == agent) return it.client }
         val key = withContext(Dispatchers.IO) { openKey(Base64.getDecoder().decode(agent.sealedKey), agent.id) }
-        val client = HermesClient(HermesEndpoint(agent.baseUrl.toHttpUrl(), key, agent.profile), http)
+        val client = HermesAgent(HermesClient(HermesEndpoint(agent.baseUrl.toHttpUrl(), key, agent.profile), http))
         clients[agentId] = Connected(agent, client)
         return client
     }
@@ -188,7 +190,7 @@ class AgentHub(
         val state = MutableStateFlow(LiveTurn(runId = null, sessionId = sid, yourText = text, yourPhotos = photos.map { it.path }))
         runs.update { it + (key(agentId, sid) to state) }
         val idempotency = UUID.randomUUID().toString()
-        val accepted = try {
+        val runId = try {
             val images = if (photos.isEmpty()) emptyList() else withContext(Dispatchers.IO) { photos.map { RunImage(it.mime, it.file.readBytes()) } }
             // One retry with the same key: a lost answer returns the same run, never a second one.
             try {
@@ -201,9 +203,9 @@ class AgentHub(
             state.update { it.copy(phase = Phase.FAILED, error = describe(e)) }
             throw e
         }
-        state.update { it.copy(runId = accepted.runId) }
-        remember(ActiveRun(agentId, sid, accepted.runId, text, photos.map { it.path }))
-        follow(agentId, sid, accepted.runId, state)
+        state.update { it.copy(runId = runId) }
+        remember(ActiveRun(agentId, sid, runId, text, photos.map { it.path }))
+        follow(agentId, sid, runId, state)
         return sid
     }
 
@@ -216,7 +218,7 @@ class AgentHub(
         sessionModels.set(agentId, sessionId, model)
         val saved = model ?: serverDefault ?: return
         try {
-            client(agentId).setSessionModel(sessionId, saved)
+            client(agentId).saveModel(sessionId, saved)
         } catch (e: WireError) {
             // Older Hermes, or a model its routes can't pin: runs still carry the pick.
         }
@@ -227,12 +229,7 @@ class AgentHub(
         val state = runs.value[key(agentId, sessionId)] ?: return false
         val runId = state.value.runId ?: return false
         if (state.value.approval != request) return false
-        try {
-            client(agentId).respondToApproval(runId, choice, request.requestId)
-        } catch (e: WireError.Server) {
-            // Answered from another app meanwhile.
-            if (e.code != "approval_not_pending") throw e
-        }
+        client(agentId).answer(RunRef(sessionId, runId), request, choice)
         // The stream confirms with approval.responded; clear now so the sheet closes at once.
         state.update { it.answered(request) }
         return true
@@ -243,9 +240,8 @@ class AgentHub(
         val runId = state.value.runId ?: return
         state.update { it.copy(phase = Phase.STOPPING) }
         try {
-            client(agentId).stop(runId)
+            client(agentId).stop(RunRef(sessionId, runId))
         } catch (e: Exception) {
-            if (e is WireError.Server && e.code == "run_not_active") return
             // Not stopped: say where it really stands, so you can press Stop again.
             state.update { t ->
                 if (t.phase != Phase.STOPPING) t else t.copy(phase = if (t.approval != null) Phase.NEEDS_YOU else Phase.WORKING)
@@ -256,7 +252,7 @@ class AgentHub(
 
     suspend fun steer(agentId: String, sessionId: String, text: String) {
         val runId = runs.value[key(agentId, sessionId)]?.value?.runId ?: return
-        client(agentId).steer(runId, text)
+        client(agentId).steer(RunRef(sessionId, runId), text)
     }
 
     /** Called by the session screen once it has reloaded the transcript. */
@@ -280,6 +276,7 @@ class AgentHub(
 
     private fun follow(agentId: String, sessionId: String, runId: String, state: MutableStateFlow<LiveTurn>) {
         val k = key(agentId, sessionId)
+        val run = RunRef(sessionId, runId)
         jobs.remove(k)?.cancel()
         // Undispatched, so the job is on record before anything else can happen to it.
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -293,16 +290,16 @@ class AgentHub(
             while (state.value.isActive) {
                 try {
                     val connected = { state.update { if (it.phase == Phase.RECONNECTING) it.copy(phase = Phase.WORKING) else it } }
-                    client(agentId).runEvents(runId, state.value.lastSeq, onOpen = connected).collect { e ->
+                    client(agentId).runEvents(run, state.value.lastSeq, onOpen = connected).collect { e ->
                         state.update { LiveTurnReducer.reduce(it, e) }
                         backoff = 1_000L
                     }
                     // The stream closed. Either the run ended (its terminal event was
                     // the last one) or the server dropped us: ask.
                     if (state.value.isActive) {
-                        val status = client(agentId).runStatus(runId)
-                        if (status.isTerminal) {
-                            state.update { settle(it, status) }
+                        val end = client(agentId).outcome(run)
+                        if (end != null) {
+                            state.update { LiveTurnReducer.reduce(it, end) }
                         } else {
                             // Closed early but still running (a slow-reader cutoff): wait, then resume.
                             waitToRetry()
@@ -333,16 +330,6 @@ class AgentHub(
             finished.tryEmit(RunFinished(agentId, sessionId))
         }
     }
-
-    /** The end of a run whose last event never arrived, from what Hermes says about it. */
-    private fun settle(turn: LiveTurn, status: RunStatus): LiveTurn = LiveTurnReducer.reduce(
-        turn,
-        when (status.status) {
-            "completed" -> RunEvent.Completed(null, status.output)
-            "failed" -> RunEvent.Failed(null, status.error)
-            else -> RunEvent.Cancelled(null)
-        },
-    )
 
     // -- the active-run file ---------------------------------------------------------------
 

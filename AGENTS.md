@@ -17,7 +17,7 @@ servers you point it at.
 
 | Module | What it is |
 |---|---|
-| `protocol/` | Pure Kotlin JVM. Address policy, HTTP plumbing (`Wire`), SSE reader, Hermes models, events and client; `openai/` holds the OpenAI-compatible client, models and `ThinkTags`. No Android imports, so it is tested on the plain JVM. |
+| `protocol/` | Pure Kotlin JVM. Address policy, HTTP plumbing (`Wire`), SSE reader; `agent/` holds the interface and types every agent shares (43), `hermes/` the Hermes models, events, client and its `HermesAgent` mapping; `openai/` holds the OpenAI-compatible client, models and `ThinkTags`. No Android imports, so it is tested on the plain JVM. |
 | `app/` | Compose UI, the run hub, storage and security. |
 | `app/.../agents/` | `AgentHub` (owns live runs), `Turns` (transcript shape and the live-turn reducer). |
 | `app/.../chats/` | `ChatHub` (owns answers being written, titles). |
@@ -546,6 +546,60 @@ servers you point it at.
     prepared. Sessions and chats share one `MessageBox`. In CI only the
     release job may write to the repository.
 
+43. **Odysseus agents, by sign-in or token (approved 2027-01-01; only the
+    shared interface is built).** Owner request. Odysseus joins the Agents space
+    (2) next to Hermes: its runs also outlive the screen and it also asks
+    for approval. Based on its source (v1.0.4, see "Odysseus API notes"),
+    not yet on a live server.
+    *Shared interface:* `:protocol` gets a small agent interface (sessions,
+    history, runs, answers to approvals, models, photos, jobs) with its own
+    neutral types and a list of what this agent can do. `HermesClient` goes
+    behind it first, with no change in behavior and all tests green, before
+    any Odysseus code. Built 2027-01-01: `AgentClient` in `protocol/agent/`,
+    with `HermesAgent` mapping `HermesClient` to it. The list of what an
+    agent can do comes with the Odysseus client, as Hermes does all of it;
+    a missing scheduler is already `jobs() == null`. Screens ask what an
+    agent can do, never which kind it is; what it can't do is hidden.
+    *Declared, not guessed:* adding an agent starts with "Hermes" or
+    "Odysseus" (as in 20). Agents saved before this are Hermes.
+    *Two ways to connect, one client:*
+    - **Sign in (full agent).** Name, password and two-step code, once. Only
+      the session is kept, sealed as in 8; the password is never stored
+      (typed as in 42). It lasts 7 days, then the agent asks you to sign in
+      again. Gives approvals and scheduled tasks. Email, calendar, files,
+      shell and MCP also need an admin account.
+    - **API token (limited agent).** An `ody_` token with the `chat` scope,
+      until revoked. Chat, web search, notes and research. Odysseus refuses
+      approvals and scheduled tasks to a token by design, and SlopBuddy does
+      not work around that. The connect screen says so first, and the agent
+      carries a "Limited" label. A question waiting from the web app shows
+      "Answer this in Odysseus", without buttons.
+
+    One way at a time per agent, switchable on the agent page; with the same
+    account the sessions are the same. An expired sign-in never falls back
+    to a token: an agent that suddenly can't read your mail, without saying
+    why, is worse than one that asks you to sign in. A token reaches every
+    chat of the account that made it, and only admins can make one, so
+    someone else in the household gets their own account, not your token.
+    *Runs:* an approval ends the run, and the answer starts a new one. The
+    hub shows both as one turn. "Allow once" is offered only when Odysseus
+    offers it; otherwise "this task" and "this chat", which are wider and
+    are named as such. There is no "always". The notification (29) offers
+    "Allow once" only for a single exact action; for anything wider it only
+    opens the session. There is no steering and a second message cancels the
+    run, so Send is off while it works. Odysseus has no idempotency key: a
+    send without an answer is never repeated blindly; the hub first checks
+    the run status and the saved history.
+    *Backups (39):* tokens are included like Hermes keys; sign-ins are not,
+    so a new phone signs in again. Removing a signed-in agent also signs it
+    out on the server, best effort.
+    *Not included:* screens for email, notes, calendar or documents (ask the
+    agent), pairing by QR code (it carries only plain http addresses), and
+    changing Auto or YOLO.
+    *Cost:* these are the web app's own routes, not a promised API, and they
+    change quickly. The client reads loosely (unknown events ignored, every
+    field optional) and names the version it was checked against.
+
 ## Security model
 
 What we protect: the API keys of your agents, the content of your
@@ -615,6 +669,42 @@ certificate pinning per agent.
   `run.interrupted`, `run.*` status, `replay.truncated`. Unknown events
   are ignored.
 
+## Odysseus API notes (v1.0.4, for decision 43)
+
+Read from the source on 2027-01-01; nothing here has been run yet.
+
+- Token: `Authorization: Bearer ody_...`. Allowed routes are listed in
+  `src/api_token_capabilities.py`; anything else is 403. Sign-in:
+  `POST /api/auth/login {username, password, totp_code, remember}` sets the
+  `odysseus_session` cookie (7 days, not extended by use);
+  `POST /api/auth/logout`. One 401 covers a wrong name, password or code.
+- Check: `GET /api/companion/ping` and `/info` (version, owner). Both ways.
+- Sessions: `GET /api/sessions` (a plain list, all at once),
+  `POST /api/session`, `PATCH` and `DELETE /api/session/{id}`, and
+  `POST /api/session/{id}/archive` and `/important` (our pin). Bodies are
+  form fields. `GET /api/history/{id}?limit&offset` (100 at most); tool
+  steps are in each message's `metadata.tool_events`.
+- Runs: `POST /api/chat_stream` (form: `message`, `session`, `mode=agent`,
+  `attachments` as a JSON list of ids) answers with SSE and the
+  `X-Odysseus-Run-Id` header. `GET /api/chat/resume/{session}` replays from
+  the start, and is 404 once the run ended. Also `POST /api/chat/stop/{session}`
+  and `GET /api/chat/stream_status/{session}`. Runs live in server memory:
+  a restart loses them.
+- Events: `delta` (with `thinking`), `tool_start`, `tool_progress`,
+  `tool_output`, `ask_user`, `final_response` (replaces the text so far),
+  `message_saved`, `event: error`, `[DONE]`. They carry no sequence number,
+  so a resume rebuilds the turn from empty.
+- Approvals: `ask_user` with `kind: "tool_approval"`, `approval_id`,
+  `action` and `options`; valid for 10 minutes. Answer with another
+  `POST /api/chat_stream` carrying `tool_approval_id` and
+  `tool_approval_decision`. Trap: `approve` means the whole chat;
+  `approve_task` means this task, or once when its label says "Allow once".
+- Models: `GET /api/companion/models`; the choice is saved on the session
+  with `PATCH` (`model`, `endpoint_url`, `endpoint_id` together).
+- Photos: `POST /api/upload` (multipart `files`), then the ids.
+- Scheduled, sign-in only: `GET /api/tasks`, `POST /api/tasks/{id}/run`,
+  `/pause`, `/resume`, and `DELETE /api/tasks/{id}`.
+
 ## OpenAI-compatible API notes
 
 - `GET {base}/models` (`data[].id`). Converge adds `context_length` and
@@ -677,8 +767,10 @@ in `docs/screenshots/`.
 - **M3.7: Photos in chats and backups, built 2026-12-13, device-untested.**
   Photos in chats (38), encrypted backups with restore per section and
   daily backups to a folder (39), the no-server boundary (40).
-- **Later.** Native Anthropic Messages API; an Odysseus adapter
-  (FastAPI `/api`, `ody_` scoped tokens); app lock and FLAG_SECURE
+- **M4: Odysseus agents, in progress (43).** In order: the shared agent
+  interface with Hermes behind it (built 2027-01-01); the Odysseus client with both ways
+  to connect, sessions, runs, approvals, models and photos; scheduled tasks.
+- **Later.** Native Anthropic Messages API; app lock and FLAG_SECURE
   option; per-agent certificate pinning; files from the agent (parked
 2026-12-13: Hermes's API serves none, a read-only file server per
 deployment was weighed); a small documented decrypt script for backups
